@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS = {
     provider: 'auto',
     ollamaUrl: 'http://localhost:11434',
     lmstudioUrl: 'http://localhost:1234',
+    ollamaApiKey: '',
+    lmstudioApiKey: '',
     selectedModel: '',
     targetLanguage: 'en',
     sourceLanguage: 'auto',
@@ -61,6 +63,8 @@ const elements = {
     providerSelect: document.getElementById('providerSelect'),
     ollamaUrl: document.getElementById('ollamaUrl'),
     lmstudioUrl: document.getElementById('lmstudioUrl'),
+    ollamaApiKey: document.getElementById('ollamaApiKey'),
+    lmstudioApiKey: document.getElementById('lmstudioApiKey'),
     cacheMode: document.getElementById('cacheMode'),
     cacheBackendWarning: document.getElementById('cacheBackendWarning'),
     cacheNewBadge: document.getElementById('cacheNewBadge'),
@@ -609,6 +613,8 @@ function applySettingsToUI() {
     elements.providerSelect.value = currentSettings.provider;
     elements.ollamaUrl.value = currentSettings.ollamaUrl;
     elements.lmstudioUrl.value = currentSettings.lmstudioUrl;
+    elements.ollamaApiKey.value = currentSettings.ollamaApiKey || '';
+    elements.lmstudioApiKey.value = currentSettings.lmstudioApiKey || '';
     if (elements.cacheMode) elements.cacheMode.value = currentSettings.cacheMode || 'off';
     if (elements.floatingButton) elements.floatingButton.checked = !!currentSettings.floatingButton;
     if (elements.autoTranslatePages) elements.autoTranslatePages.checked = !!currentSettings.autoTranslatePages;
@@ -663,6 +669,7 @@ function updateProviderStatusUI() {
     let connected = false;
     let blocked = false;
     let blockedType = ''; // 'ollama' or 'lmstudio'
+    let needsAuth = false; // server answered 401: key missing or rejected
     const connectedProviders = [];
 
     if (response.ollama) connectedProviders.push('Ollama');
@@ -672,16 +679,19 @@ function updateProviderStatusUI() {
         connected = response.ollama;
         blocked = response.ollama_blocked;
         blockedType = 'ollama';
+        needsAuth = response.ollama_needs_auth;
     } else if (activeProvider === 'lmstudio') {
         connected = response.lmstudio;
         blocked = response.lmstudio_blocked;
         blockedType = 'lmstudio';
+        needsAuth = response.lmstudio_needs_auth;
     } else {
         // 'auto' mode with no specific model selected yet
         connected = connectedProviders.length > 0;
         if (!connected) {
             blocked = response.ollama_blocked || response.lmstudio_blocked;
             blockedType = response.ollama_blocked ? 'ollama' : 'lmstudio';
+            needsAuth = response.ollama_needs_auth || response.lmstudio_needs_auth;
         }
     }
 
@@ -692,6 +702,11 @@ function updateProviderStatusUI() {
         statusWrapper.title = `Connected: ${connectedProviders.join(', ')}`;
         providersAvailable = true;
         hideSetupBanner();
+    } else if (needsAuth) {
+        statusDot.className = 'status-dot error';
+        statusWrapper.title = 'The LLM server requires an API key';
+        providersAvailable = false;
+        showSetupBanner('needs-auth');
     } else if (blocked) {
         statusDot.className = 'status-dot error';
         statusWrapper.title = blockedType === 'ollama'
@@ -723,6 +738,13 @@ function bannerHTML(type) {
                 <code>ollama pull translategemma</code>
             </div>
             <div style="margin-top: 6px; font-size: 11px; opacity: 0.8;">Or download a model in LMStudio (search for "translate"). Click the refresh button above when done.</div>
+        `;
+    }
+    if (type === 'needs-auth') {
+        return `
+            <div style="font-weight: bold; margin-bottom: 4px; color: var(--yellow, #dbbc7f);">Server requires an API key</div>
+            <div>The LLM server answered <b>401 Unauthorized</b> — either no API key is configured for it, or the stored key was rejected.</div>
+            <div style="margin-top: 6px;">Fix: paste the server's API key into the matching <b>API key</b> field next to its URL (Advanced Settings above, or ⚙️ More Settings), then click the refresh button above.</div>
         `;
     }
     if (type === 'cors-blocked-ollama') {
@@ -856,6 +878,8 @@ async function saveCurrentSettings() {
         provider: elements.providerSelect.value,
         ollamaUrl: elements.ollamaUrl.value,
         lmstudioUrl: elements.lmstudioUrl.value,
+        ollamaApiKey: elements.ollamaApiKey.value.trim(),
+        lmstudioApiKey: elements.lmstudioApiKey.value.trim(),
         selectedModel: modelPicker.getValue(),
         pinnedModels: [...modelPicker.pinned],
         targetLanguage: langPicker.getValue(),

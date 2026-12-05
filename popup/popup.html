@@ -152,6 +152,16 @@
       </div>
 
       <div class="form-group">
+        <label for="ollamaApiKey">Ollama API key (optional)</label>
+        <input type="password" id="ollamaApiKey" placeholder="Bearer token, if required" autocomplete="off">
+      </div>
+
+      <div class="form-group">
+        <label for="lmstudioApiKey">OpenAI-compatible API key (optional)</label>
+        <input type="password" id="lmstudioApiKey" placeholder="e.g. sk-unsloth-…" autocomplete="off">
+      </div>
+
+      <div class="form-group">
         <label for="cacheMode">Translation cache <span class="new-badge" id="cacheNewBadge" hidden>New</span></label>
         <select id="cacheMode">
           <option value="off">Don't cache</option>
