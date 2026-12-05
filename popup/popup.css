@@ -220,6 +220,7 @@ header h1 {
 select,
 input[type="text"],
 input[type="number"],
+input[type="password"],
 textarea {
   background: var(--bg-secondary);
   border: 1px solid var(--bg-tertiary);
