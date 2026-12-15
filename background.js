@@ -95,6 +95,24 @@ let cachedModels = null;
 let modelsCacheTime = 0;
 const MODEL_CACHE_TTL = 60000; // 60 seconds
 
+// Timeouts for server reachability probes and model listing. Local servers
+// either answer in milliseconds or refuse the connection instantly, so a short
+// timeout fails fast. Remote servers (e.g. Unsloth's OpenAI-compatible
+// endpoint) can cold-start in well over the old 2s/5s limits, which made the
+// popup time out and warn on first open — those get a generous budget instead.
+const PROBE_TIMEOUT_LOCAL = 2000;
+const PROBE_TIMEOUT_REMOTE = 8000;
+const MODEL_LIST_TIMEOUT_LOCAL = 5000;
+const MODEL_LIST_TIMEOUT_REMOTE = 30000;
+
+// Last-known-good model list, persisted across worker restarts and browser
+// sessions. On first open the popup can render this immediately instead of
+// staring at "Loading models..." while a cold remote endpoint warms up.
+const LAST_KNOWN_MODELS_KEY = 'lastKnownModels';
+// In-flight model-list refresh, so concurrent LIST_MODELS requests (popup
+// init + a stale re-render) share one network round trip instead of stacking.
+let modelsRefreshPromise = null;
+
 let cachedSettings = null;
 
 // ============================================================================
@@ -377,6 +395,19 @@ function normalizeServerUrl(rawUrl) {
     return url;
 }
 
+// True for loopback URLs (local Ollama / LM Studio). Everything else is
+// treated as remote and gets longer network timeouts — see the PROBE_/
+// MODEL_LIST_TIMEOUT_ constants above.
+function isLocalServerUrl(rawUrl) {
+    try {
+        const hostname = new URL(normalizeServerUrl(rawUrl)).hostname;
+        return hostname === 'localhost' || hostname === '127.0.0.1'
+            || hostname === '::1' || hostname === '[::1]';
+    } catch (_) {
+        return false;
+    }
+}
+
 // Bearer auth for servers that require an API key (e.g. Unsloth's
 // OpenAI-compatible endpoint, which 401s every request without one). Each
 // provider keeps its own key so a token for one server is never sent to
@@ -387,9 +418,13 @@ function authHeaders(settings, provider) {
 }
 
 async function probeProvider(url, originProbeUrl, headers = {}) {
+    // Remote endpoints (Unsloth & friends) may take seconds to cold-start;
+    // probing them with the 2s local budget reported "No providers found"
+    // while the server was merely slow.
+    const probeTimeout = isLocalServerUrl(url) ? PROBE_TIMEOUT_LOCAL : PROBE_TIMEOUT_REMOTE;
     try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
+        const timeout = setTimeout(() => controller.abort(), probeTimeout);
         const response = await fetch(url, {
             method: 'GET',
             signal: controller.signal,
@@ -410,7 +445,7 @@ async function probeProvider(url, originProbeUrl, headers = {}) {
             // a 403 as "running but blocking the extension".
             try {
                 const controller3 = new AbortController();
-                const timeout3 = setTimeout(() => controller3.abort(), 2000);
+                const timeout3 = setTimeout(() => controller3.abort(), probeTimeout);
                 const originResponse = await fetch(originProbeUrl, {
                     method: 'POST',
                     body: '{}',
@@ -432,7 +467,7 @@ async function probeProvider(url, originProbeUrl, headers = {}) {
         // will not throw if the server is reachable, only if it is truly unreachable.
         try {
             const controller2 = new AbortController();
-            const timeout2 = setTimeout(() => controller2.abort(), 2000);
+            const timeout2 = setTimeout(() => controller2.abort(), probeTimeout);
             await fetch(url, {
                 method: 'GET',
                 mode: 'no-cors',
@@ -471,7 +506,8 @@ async function detectProviders(settings) {
 async function listOllamaModels(url, headers = {}) {
     url = normalizeServerUrl(url);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const timeoutId = setTimeout(() => controller.abort(),
+        isLocalServerUrl(url) ? MODEL_LIST_TIMEOUT_LOCAL : MODEL_LIST_TIMEOUT_REMOTE);
     try {
         const response = await fetch(`${url}/api/tags`, { signal: controller.signal, headers });
         clearTimeout(timeoutId);
@@ -488,7 +524,8 @@ async function listOllamaModels(url, headers = {}) {
 async function listLMStudioModels(url, headers = {}) {
     url = normalizeServerUrl(url);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const timeoutId = setTimeout(() => controller.abort(),
+        isLocalServerUrl(url) ? MODEL_LIST_TIMEOUT_LOCAL : MODEL_LIST_TIMEOUT_REMOTE);
     try {
         const response = await fetch(`${url}/v1/models`, { signal: controller.signal, headers });
         clearTimeout(timeoutId);
@@ -505,18 +542,32 @@ async function listLMStudioModels(url, headers = {}) {
     }
 }
 
-async function listModels(settings, useCache = true) {
-    // Return cached models if available and not expired
-    if (useCache && cachedModels && (Date.now() - modelsCacheTime < MODEL_CACHE_TTL)) {
-        return cachedModels;
+async function persistModels(models) {
+    try {
+        await browserAPI.storage.local.set({
+            [LAST_KNOWN_MODELS_KEY]: { models, time: Date.now() }
+        });
+    } catch (e) {
+        // Persistence is a nice-to-have; never fail the listing over it.
     }
+}
 
+async function getPersistedModels() {
+    try {
+        const result = await browserAPI.storage.local.get(LAST_KNOWN_MODELS_KEY);
+        const entry = result[LAST_KNOWN_MODELS_KEY];
+        if (entry && Array.isArray(entry.models) && entry.models.length > 0) return entry.models;
+    } catch (e) { /* no persisted list available */ }
+    return null;
+}
+
+// Query both providers in parallel. Returns { models, allFailed }: allFailed
+// is true only in 'auto' mode when every queried provider errored, which lets
+// callers tell "server answered: zero models" apart from "nothing answered".
+async function fetchModelsFromProviders(settings) {
     const models = [];
     const provider = settings.provider;
 
-    // Query both providers in parallel; allSettled keeps results positional so
-    // LMStudio models still come first, and a failure only propagates when that
-    // provider was explicitly selected.
     const [lmstudioResult, ollamaResult] = await Promise.allSettled([
         (provider === 'lmstudio' || provider === 'auto')
             ? listLMStudioModels(settings.lmstudioUrl, authHeaders(settings, 'lmstudio')) : Promise.resolve([]),
@@ -528,11 +579,54 @@ async function listModels(settings, useCache = true) {
     if (ollamaResult.status === 'fulfilled') models.push(...ollamaResult.value);
     else if (provider === 'ollama') throw ollamaResult.reason;
 
-    // Update cache
-    cachedModels = models;
-    modelsCacheTime = Date.now();
+    const allFailed = provider === 'auto'
+        && lmstudioResult.status === 'rejected'
+        && ollamaResult.status === 'rejected';
+    return { models, allFailed };
+}
 
-    return models;
+// Returns { models, stale?, degraded? }:
+//  - stale: the models came from the persisted last-known-good list; a fresh
+//    fetch is already in flight and a follow-up LIST_MODELS (useCache=true,
+//    no staleOk) will join it and return the up-to-date list.
+//  - degraded: the fetch completed but every provider errored (auto mode), so
+//    an empty model list here means "unreachable", not "no models".
+async function listModels(settings, useCache = true, opts = {}) {
+    // Return cached models if available and not expired
+    if (useCache && cachedModels && (Date.now() - modelsCacheTime < MODEL_CACHE_TTL)) {
+        return { models: cachedModels, degraded: false };
+    }
+
+    // Kick off (or join) a single in-flight refresh so concurrent callers —
+    // and the popup's stale re-render — don't stack network round trips.
+    if (!modelsRefreshPromise) {
+        modelsRefreshPromise = (async () => {
+            const result = await fetchModelsFromProviders(settings);
+            cachedModels = result.models;
+            modelsCacheTime = Date.now();
+            // Only persist non-empty results: an all-providers-down failure
+            // must not wipe the last-known-good fallback.
+            if (result.models.length > 0) await persistModels(result.models);
+            return result;
+        })();
+        const refresh = modelsRefreshPromise;
+        refresh.catch(() => { /* surfaced to whoever awaits it */ });
+        refresh.finally(() => {
+            if (modelsRefreshPromise === refresh) modelsRefreshPromise = null;
+        }).catch(() => { /* keep the no-unhandled-rejection promise quiet */ });
+    }
+
+    // Instant first paint: hand back the last-known-good list while the fresh
+    // fetch is still warming up.
+    if (opts.staleOk) {
+        const persisted = await getPersistedModels();
+        if (persisted) {
+            return { models: persisted, stale: true, degraded: false };
+        }
+    }
+
+    const result = await modelsRefreshPromise;
+    return { models: result.models, degraded: result.allFailed };
 }
 
 // ============================================================================
@@ -769,7 +863,7 @@ async function autoDetectAndSelectModel() {
         const settings = await getSettings();
         if (settings.selectedModel) return null; // already configured
 
-        const models = await listModels(settings, false); // force fresh fetch
+        const { models } = await listModels(settings, false); // force fresh fetch
         if (models.length === 0) return null;
 
         // Prefer a translation-specialized model if one is loaded, else first available.
@@ -791,7 +885,7 @@ async function autoDetectAndSelectModel() {
 
 async function detectModelProvider(modelId, settings) {
     // Use cached models to avoid extra API calls
-    const models = await listModels(settings, true);
+    const { models } = await listModels(settings, true);
     const model = models.find(m => m.id === modelId);
     return model ? model.provider : null;
 }
@@ -1274,9 +1368,17 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     break;
 
                 case 'LIST_MODELS':
-                    // Pass forceRefresh to bypass cache when user clicks refresh
-                    const models = await listModels(settings, !message.forceRefresh);
-                    sendResponse({ models });
+                    // forceRefresh: user clicked the refresh button — bypass the
+                    // cache and wait for the network (no stale shortcut).
+                    // waitForRefresh: the popup already rendered the persisted
+                    // list; join the in-flight refresh and return the fresh one.
+                    if (message.forceRefresh || message.waitForRefresh) {
+                        const res = await listModels(settings, !message.forceRefresh);
+                        sendResponse(res);
+                    } else {
+                        const res = await listModels(settings, true, { staleOk: true });
+                        sendResponse(res);
+                    }
                     break;
 
                 case 'SYNC_CONTENT_SCRIPT': {

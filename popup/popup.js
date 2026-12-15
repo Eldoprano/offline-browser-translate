@@ -180,8 +180,12 @@ async function init() {
     refreshCacheBackend();
     initCacheNewBadge();
     updateIgnoredSiteIndicator();
-    await checkProviders();
+    // Provider detection and model listing are independent round trips. Run
+    // them concurrently so a slow/cold provider probe no longer delays the
+    // model list on first open.
+    providersCheckPromise = checkProviders();
     await loadModels();
+    await providersCheckPromise;
     await checkTranslationStatus();
     await detectPageLanguage();
 }
@@ -629,6 +633,15 @@ function applySettingsToUI() {
 let providersAvailable = false;
 let providersBlocked = false;
 let lastProviderDetect = null;
+// Providers proven reachable by a successful (live) model listing. A cold
+// remote endpoint can outlast the probe timeout, so a successful listing is
+// used to override a probe that timed out — otherwise the status dot stays
+// red and the Translate button disabled even though models loaded fine.
+let modelProviderEvidence = null;
+// The in-flight (or completed) DETECT_PROVIDERS run started by init(). The
+// no-models path of loadModels awaits it so its banner decision sees the
+// finished detection result, exactly like the old sequential init did.
+let providersCheckPromise = null;
 
 async function checkProviders() {
     const statusWrapper = elements.providerStatus;
@@ -672,16 +685,19 @@ function updateProviderStatusUI() {
     let needsAuth = false; // server answered 401: key missing or rejected
     const connectedProviders = [];
 
-    if (response.ollama) connectedProviders.push('Ollama');
-    if (response.lmstudio) connectedProviders.push('LMStudio');
+    // A successful model listing proves reachability even if the probe timed
+    // out while the server was cold-starting.
+    const evidence = modelProviderEvidence || new Set();
+    if (response.ollama || evidence.has('ollama')) connectedProviders.push('Ollama');
+    if (response.lmstudio || evidence.has('lmstudio')) connectedProviders.push('LMStudio');
 
     if (activeProvider === 'ollama') {
-        connected = response.ollama;
+        connected = response.ollama || evidence.has('ollama');
         blocked = response.ollama_blocked;
         blockedType = 'ollama';
         needsAuth = response.ollama_needs_auth;
     } else if (activeProvider === 'lmstudio') {
-        connected = response.lmstudio;
+        connected = response.lmstudio || evidence.has('lmstudio');
         blocked = response.lmstudio_blocked;
         blockedType = 'lmstudio';
         needsAuth = response.lmstudio_needs_auth;
@@ -821,6 +837,29 @@ function hideSetupBanner() {
     if (banner && providersAvailable) banner.hidden = true;
 }
 
+// Render a non-empty model list: hide the setup banner, fill the picker,
+// select the saved model (or the first one), and sync the status UI.
+function renderModelList(models, { reselect = true } = {}) {
+    hideSetupBanner();
+    modelPicker.setModels(models);
+    // Apply pinned now that we know the real model ids
+    modelPicker.setPinned(currentSettings.pinnedModels || []);
+    if (reselect) {
+        const targetId = currentSettings.selectedModel && models.some(m => m.id === currentSettings.selectedModel)
+            ? currentSettings.selectedModel
+            : models[0].id;
+        modelPicker.setValue(targetId);
+    } else if (!models.some(m => m.id === modelPicker.value)) {
+        // Refresh swapped the list under us; only re-pick if the current
+        // selection disappeared.
+        modelPicker.setValue(models[0] ? models[0].id : '');
+    }
+    elements.modelTrigger.disabled = false;
+    // Sync the Translate button and status dot with the now-selected
+    // model's provider (setValue does not fire onChange).
+    updateProviderStatusUI();
+}
+
 // Load available models
 async function loadModels(forceRefresh = false) {
     elements.modelTrigger.disabled = true;
@@ -828,44 +867,69 @@ async function loadModels(forceRefresh = false) {
 
     try {
         const response = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS', forceRefresh });
-        const models = response.models || [];
+        if (response && response.error) throw new Error(response.error);
+        let models = response.models || [];
+        const stale = !!response.stale;
 
-        if (models.length === 0) {
-            modelPicker.setModels([]);
-            elements.modelTriggerLabel.textContent = 'No models found';
-            elements.modelTrigger.disabled = false;
-            if (providersAvailable) {
-                // If any provider is blocked by CORS, prioritize showing the CORS banner
-                const detectResponse = await browserAPI.runtime.sendMessage({ type: 'DETECT_PROVIDERS' }).catch(() => ({}));
-                if (detectResponse.ollama_blocked || detectResponse.lmstudio_blocked) {
-                    showSetupBanner(detectResponse.ollama_blocked ? 'cors-blocked-ollama' : 'cors-blocked-lmstudio');
+        if (models.length > 0) {
+            // Live listing succeeded → the providers that answered are reachable.
+            if (!stale) modelProviderEvidence = new Set(models.map(m => m.provider));
+            renderModelList(models, { reselect: true });
+
+            if (stale) {
+                // The list above is the last-known-good copy, shown instantly so
+                // the popup never sits on "Loading models..." while a cold remote
+                // endpoint (e.g. an Unsloth serverless model) warms up. Now wait
+                // for the fresh fetch the background kicked off and swap it in.
+                let fresh = null;
+                try {
+                    const refreshRes = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS', waitForRefresh: true });
+                    if (refreshRes && !refreshRes.error && refreshRes.models && refreshRes.models.length > 0) {
+                        fresh = refreshRes.models;
+                    }
+                } catch (_) { /* keep the stale list */ }
+
+                if (fresh) {
+                    modelProviderEvidence = new Set(fresh.map(m => m.provider));
+                    const sameIds = fresh.length === models.length
+                        && fresh.every((m, i) => m.id === models[i].id);
+                    if (sameIds) {
+                        modelPicker.setModels(fresh); // keep current selection & label
+                    } else {
+                        renderModelList(fresh, { reselect: true });
+                    }
                 } else {
-                    showSetupBanner('no-models');
+                    // Fresh fetch failed or came back empty — the last-known-good
+                    // list stays on screen; just tell the user it may be outdated.
+                    showToast('Could not refresh the model list — showing last known models', 'error', 5000);
                 }
             }
             return;
         }
 
-        // We have models — hide any setup banner
-        hideSetupBanner();
-        modelPicker.setModels(models);
-
-        // Apply pinned now that we know the real model ids
-        modelPicker.setPinned(currentSettings.pinnedModels || []);
-
-        // Select previously saved model if still available, else first model
-        const targetId = currentSettings.selectedModel && models.some(m => m.id === currentSettings.selectedModel)
-            ? currentSettings.selectedModel
-            : models[0].id;
-        modelPicker.setValue(targetId);
-
+        modelPicker.setModels([]);
+        elements.modelTriggerLabel.textContent = 'No models found';
         elements.modelTrigger.disabled = false;
-        // Sync the Translate button and status dot with the now-selected
-        // model's provider (setValue does not fire onChange).
-        updateProviderStatusUI();
+        // A live listing that found nothing means the previous reachability
+        // evidence (if any) no longer holds.
+        if (!stale) modelProviderEvidence = null;
+        // Wait for the parallel provider detection so the banner decision below
+        // sees the finished result (init used to run detection first).
+        await (providersCheckPromise || Promise.resolve());
+        if (providersAvailable) {
+            // If any provider is blocked by CORS, prioritize showing the CORS banner
+            const detectResponse = await browserAPI.runtime.sendMessage({ type: 'DETECT_PROVIDERS' }).catch(() => ({}));
+            if (detectResponse.ollama_blocked || detectResponse.lmstudio_blocked) {
+                showSetupBanner(detectResponse.ollama_blocked ? 'cors-blocked-ollama' : 'cors-blocked-lmstudio');
+            } else {
+                showSetupBanner('no-models');
+            }
+        }
+        return;
 
     } catch (e) {
         console.error('Failed to load models:', e);
+        modelProviderEvidence = null;
         elements.modelTriggerLabel.textContent = 'Error loading models';
         elements.modelTrigger.disabled = false;
     }
