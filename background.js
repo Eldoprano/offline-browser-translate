@@ -1017,12 +1017,16 @@ async function translate(textItems, targetLanguage, settings) {
     const override = settings.customPrompts && settings.customPrompts[format];
     const systemTemplate = (override && override.system) || template.system;
     const userTemplate = (override && override.user) || template.user;
+    if (/\{\{source(?:Lang|Code)\}\}/.test(systemTemplate + userTemplate)
+        && (!settings.sourceLanguage || settings.sourceLanguage === 'auto')) {
+        throw new Error('Choose a source language for this model or custom prompt.');
+    }
 
     // Template variables shared across attempts
     const targetLangName = getLanguageName(targetLanguage);
     const sourceLangCode = (settings.sourceLanguage && settings.sourceLanguage !== 'auto')
         ? settings.sourceLanguage
-        : 'en';
+        : 'auto';
     const baseVars = {
         targetLanguage: targetLangName,
         sourceLang: getLanguageName(sourceLangCode),
@@ -1327,16 +1331,11 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     // Pass sourceLanguage for TranslateGemma support
                     let settingsWithSource = {
                         ...settings,
-                        sourceLanguage: message.sourceLanguage || settings.sourceLanguage || 'en',
+                        sourceLanguage: message.sourceLanguage || settings.sourceLanguage || 'auto',
                         // Private browsing must never read or populate the shared cache.
                         cacheMode: (sender.tab?.incognito || sender.incognito || message.privateContext === true)
                             ? 'off' : settings.cacheMode
                     };
-
-                    // WARNING LOG: Check if source language is missing or 'auto'
-                    if (!settingsWithSource.sourceLanguage || settingsWithSource.sourceLanguage === 'auto') {
-                        console.warn('[Background] WARNING: Source language is "auto" or missing. Some models (like TranslateGemma) require a specific source language code to function correctly.');
-                    }
 
                     // Auto-detect model if none selected (e.g. fresh install, providers not ready at install time)
                     if (!settingsWithSource.selectedModel) {

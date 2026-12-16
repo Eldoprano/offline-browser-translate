@@ -241,6 +241,15 @@ function resolveRequestFormat(settings, modelId) {
     return fmt;
 }
 
+// Source-language hints are only needed when the effective prompt uses them.
+function requiresSourceLanguage(settings, modelId) {
+    const format = resolveRequestFormat(settings, modelId);
+    const override = settings.customPrompts?.[format];
+    const system = typeof override?.system === 'string' ? override.system : '';
+    const user = override?.user || (format === 'translategemma' ? '{{sourceLang}}' : '');
+    return /\{\{source(?:Lang|Code)\}\}/.test(system + user);
+}
+
 // ============================================================================
 // Host permissions for custom (non-localhost) server URLs
 // ============================================================================
