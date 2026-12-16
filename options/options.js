@@ -815,6 +815,8 @@ function initPromptEditors() {
 
 // Initialize
 async function init() {
+    const aboutVersion = document.getElementById('aboutVersion');
+    if (aboutVersion) aboutVersion.textContent = `v${browserAPI.runtime.getManifest().version}`;
     initTargetLangPicker();
     initModelPicker();
     initSimpleSelects();

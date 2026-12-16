@@ -250,18 +250,6 @@ function requiresSourceLanguage(settings, modelId) {
     return /\{\{source(?:Lang|Code)\}\}/.test(system + user);
 }
 
-// Describe the actual destination, without claiming remote servers are local.
-function translationPrivacyLabel(settings, provider = settings.provider) {
-    const urls = provider === 'ollama' ? [settings.ollamaUrl]
-        : provider === 'lmstudio' ? [settings.lmstudioUrl]
-        : [settings.ollamaUrl, settings.lmstudioUrl];
-    const local = urls.every(raw => {
-        try { return LOCAL_HOSTNAMES.has(new URL(raw).hostname); } catch { return false; }
-    });
-    return local ? 'Text is sent to your local model server'
-        : 'Text is sent to your configured server; it may leave this device';
-}
-
 // ============================================================================
 // Host permissions for custom (non-localhost) server URLs
 // ============================================================================
@@ -270,9 +258,6 @@ function translationPrivacyLabel(settings, provider = settings.provider) {
 // a remote machine (e.g. another box on the LAN), the extension needs an
 // explicit, opt-in host permission for that origin — otherwise the background
 // fetch is blocked by the browser and "no models found" with no visible error.
-
-// Loopback addresses used only to describe whether a server is local.
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 /**
  * Build a match-pattern (origin) for a server URL, or null when no extra

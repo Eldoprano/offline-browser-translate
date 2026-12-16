@@ -758,7 +758,6 @@ function updateProviderStatusUI() {
         showSetupBanner();
     }
 
-    document.getElementById('privacyNote').textContent = translationPrivacyLabel(currentSettings, activeProvider);
     elements.sourceLangGroup.hidden = !requiresSourceLanguage(currentSettings, modelPicker.getValue());
 
     // Keep the Translate button in sync once models are loaded; until then

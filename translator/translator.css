@@ -220,11 +220,6 @@ body {
     line-height: 1.2;
 }
 
-.header-subtitle {
-    font-size: 0.85rem;
-    color: var(--text-muted);
-}
-
 .header-right {
     display: flex;
     align-items: center;
@@ -771,11 +766,6 @@ body {
     padding-top: 1rem;
     border-top: 1px solid var(--border-color);
     text-align: center;
-}
-
-.privacy-note {
-    font-size: 0.85rem;
-    color: var(--text-muted);
 }
 
 /* ============================================================

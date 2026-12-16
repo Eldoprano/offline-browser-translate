@@ -42,10 +42,10 @@
                 <li><a href="#section-experimental" class="nav-link" data-section="section-experimental">
                         <span class="nav-icon">🧪</span> Experimental
                     </a></li>
+                <li><a href="#section-about" class="nav-link" data-section="section-about">
+                        <span class="nav-icon">ℹ️</span> About
+                    </a></li>
             </ul>
-            <div class="sidebar-footer">
-                <p class="privacy-note">No analytics. You choose where your model runs.</p>
-            </div>
         </nav>
 
         <!-- Main content -->
@@ -607,6 +607,19 @@
     {{ '&lt;start_of_turn&gt;model\n' }}
 {%- endif -%}</pre>
                         <button id="copyTemplate" class="secondary-btn btn-sm">📋 Copy Template</button>
+                    </div>
+                </section>
+
+                <!-- About -->
+                <section class="settings-section" id="section-about">
+                    <div class="section-header">
+                        <h2>ℹ️ About</h2>
+                        <p class="section-description">Local LLM Translator <span id="aboutVersion"></span>, made by Eldoprano.</p>
+                    </div>
+                    <div class="about-text">
+                        <p>A privacy-focused translator. Your text goes only to the model server you choose, which is your own computer by default. Nothing you translate is saved unless you turn on the cache.</p>
+                        <p>Made to work in privacy browsers like Mullvad Browser.</p>
+                        <p><a href="https://github.com/Eldoprano/offline-browser-translate" target="_blank" rel="noopener noreferrer">Source code on GitHub</a></p>
                     </div>
                 </section>
 

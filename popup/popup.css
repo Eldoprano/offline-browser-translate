@@ -89,14 +89,9 @@ header h1 {
   flex-shrink: 0;
 }
 
-.subtitle {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin: 6px 0 16px;
-}
-
 /* Status Dot (positioned in header) */
 .status-dot-wrapper {
+  margin-top: 8px;
   display: flex;
   align-items: center;
   gap: 8px;

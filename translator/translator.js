@@ -587,7 +587,6 @@ async function loadModels() {
                 type: 'SAVE_SETTINGS',
                 settings: { selectedModel: chosen.id }
             });
-            document.getElementById('privacyNote').textContent = translationPrivacyLabel(currentSettings, chosen.provider);
         }
     } catch (e) {
         console.error('Failed to load models:', e);
@@ -728,7 +727,6 @@ async function init() {
 
     // Load settings to get user preferences
     await loadSettings();
-    document.getElementById('privacyNote').textContent = translationPrivacyLabel(currentSettings);
 
     // Set initial languages from settings, fallback to defaults
     if (currentSettings.sourceLanguage && currentSettings.sourceLanguage !== 'auto' && LANGUAGES[currentSettings.sourceLanguage]) {

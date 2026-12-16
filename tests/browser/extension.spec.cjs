@@ -65,12 +65,11 @@ const test = base.extend({
   }
 });
 
-test('popup shows connection, accessible settings, and honest destination', async ({ extension: e }) => {
+test('popup shows connection, and accessible settings', async ({ extension: e }) => {
   await e.page.goto(e.url('popup/popup.html'));
   await expect(e.page.locator('#providerStatusText')).toHaveText('Connected to Ollama');
   await expect(e.page.locator('#modelTriggerLabel')).toHaveText('local-test');
   await expect(e.page.locator('#translateBtn')).toBeEnabled();
-  await expect(e.page.locator('#privacyNote')).toContainText('local model server');
   await expect(e.page.locator('#sourceLangGroup')).toBeHidden();
   await e.page.getByRole('button', { name: 'Quick settings' }).click();
   await expect(e.page.locator('#toggleAdvanced')).toHaveAttribute('aria-expanded', 'true');

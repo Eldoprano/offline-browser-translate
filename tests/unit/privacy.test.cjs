@@ -92,9 +92,3 @@ test('host permissions cover IPv4 loopback and explicitly request IPv6 or HTTPS'
   assert.equal(ctx.hostPermissionPattern('http://[::1]:11434'), 'http://[::1]/*');
   assert.equal(ctx.hostPermissionPattern('https://localhost:11434'), 'https://localhost/*');
 });
-
-test('privacy messaging discloses remote servers without misclassifying loopback', () => {
-  const { ctx } = environment();
-  assert.match(ctx.translationPrivacyLabel({ provider: 'ollama', ollamaUrl: 'http://127.0.0.1:11434' }), /local model server/);
-  assert.match(ctx.translationPrivacyLabel({ provider: 'ollama', ollamaUrl: 'https://models.example.org' }), /may leave this device/);
-});
