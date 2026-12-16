@@ -214,23 +214,62 @@ body {
     color: var(--text-secondary);
 }
 
-/* Last section: tall enough to scroll to the top, so the sidebar highlights it. */
-#section-about {
-    min-height: 70vh;
-}
-
-.about-text {
+/* About */
+.about {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    max-width: 60ch;
+    align-items: flex-start;
+    gap: 20px;
+    max-width: 62ch;
+}
+
+.about-identity {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.about-identity img {
+    border-radius: var(--radius);
+}
+
+.about-name {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.about-meta {
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+}
+
+.about-promises {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     font-size: 13px;
     line-height: 1.5;
     color: var(--text-primary);
 }
 
-.about-text a {
-    color: var(--accent);
+/* Same green dot as the popup's "connected" status. */
+.about-promises li {
+    position: relative;
+    padding-left: 18px;
+}
+
+.about-promises li::before {
+    content: '';
+    position: absolute;
+    left: 2px;
+    top: 0.6em;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
 }
 
 /* ============================================================

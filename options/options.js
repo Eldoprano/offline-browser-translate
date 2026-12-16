@@ -816,7 +816,7 @@ function initPromptEditors() {
 // Initialize
 async function init() {
     const aboutVersion = document.getElementById('aboutVersion');
-    if (aboutVersion) aboutVersion.textContent = `v${browserAPI.runtime.getManifest().version}`;
+    if (aboutVersion) aboutVersion.textContent = browserAPI.runtime.getManifest().version;
     initTargetLangPicker();
     initModelPicker();
     initSimpleSelects();
@@ -1571,12 +1571,18 @@ function initSidebarScrollspy() {
     // Highlight the visible section nearest the top of the viewport rather than
     // whichever entry the observer happened to report last.
     const visible = new Set();
+    // The last section is too short to reach the top of the viewport, so it
+    // is highlighted whenever the page is scrolled to the bottom.
+    const scroller = document.querySelector('.content');
+    const lastLink = navLinks[navLinks.length - 1];
+    const atBottom = () => !!scroller
+        && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
     const observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
             if (entry.isIntersecting) visible.add(entry.target);
             else visible.delete(entry.target);
         }
-        if (!visible.size) return;
+        if (!visible.size || atBottom()) return;
         const topmost = [...visible].reduce((best, el) =>
             el.getBoundingClientRect().top < best.getBoundingClientRect().top ? el : best);
         navLinks.forEach(link => {
@@ -1585,6 +1591,11 @@ function initSidebarScrollspy() {
     }, { threshold: 0.3 });
 
     sections.forEach(s => observer.observe(s));
+
+    scroller?.addEventListener('scroll', () => {
+        if (!atBottom()) return;
+        navLinks.forEach(link => link.classList.toggle('active', link === lastLink));
+    }, { passive: true });
 
     // Smooth-scroll on nav click
     navLinks.forEach(link => {
