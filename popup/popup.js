@@ -67,7 +67,6 @@ const elements = {
     lmstudioApiKey: document.getElementById('lmstudioApiKey'),
     cacheMode: document.getElementById('cacheMode'),
     cacheBackendWarning: document.getElementById('cacheBackendWarning'),
-    cacheNewBadge: document.getElementById('cacheNewBadge'),
     clearCache: document.getElementById('clearCache'),
     cacheCount: document.getElementById('cacheCount'),
     floatingButton: document.getElementById('floatingButton'),
@@ -178,27 +177,10 @@ async function init() {
     setupEventListeners();
     refreshCacheCount();
     refreshCacheBackend();
-    initCacheNewBadge();
     updateIgnoredSiteIndicator();
     await Promise.all([checkProviders(), loadModels()]);
     await checkTranslationStatus();
     await detectPageLanguage();
-}
-
-// Show a small "New" badge on the cache control until the user opens the
-// Advanced Settings (where it lives) for the first time.
-const CACHE_BADGE_SEEN_KEY = 'cacheBadgeSeen';
-function initCacheNewBadge() {
-    if (!elements.cacheNewBadge) return;
-    let seen = false;
-    try { seen = localStorage.getItem(CACHE_BADGE_SEEN_KEY) === '1'; } catch (e) { /* ignore */ }
-    elements.cacheNewBadge.hidden = seen;
-}
-function markCacheBadgeSeen() {
-    // Persist that the user has now opened Advanced Settings, but keep the badge
-    // visible for the rest of this session so they actually notice it. It won't
-    // show again the next time the popup is opened.
-    try { localStorage.setItem(CACHE_BADGE_SEEN_KEY, '1'); } catch (e) { /* ignore */ }
 }
 
 // Show how many translations are currently cached on the Clear-cache button.
@@ -1105,8 +1087,6 @@ function setupEventListeners() {
         elements.advancedSection.hidden = !isHidden;
         elements.toggleAdvanced.classList.toggle('active', isHidden);
         elements.toggleAdvanced.setAttribute('aria-expanded', String(isHidden));
-        // Opening Advanced Settings counts as "seeing" the new cache option.
-        if (isHidden) markCacheBadgeSeen();
     });
 
     // Floating button toggle — permission required to enable
