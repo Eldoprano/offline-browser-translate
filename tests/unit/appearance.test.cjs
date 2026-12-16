@@ -20,7 +20,10 @@ test('blocked DOM storage does not break initial theme or repeated theme changes
   Object.defineProperty(context, 'localStorage', {
     get() { throw new Error('Storage disabled by privacy settings'); }
   });
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../translator/translator.js'), 'utf8'), context);
+  // Same script order as translator.html
+  for (const file of ['picker.js', 'translator/translator.js']) {
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8'), context);
+  }
   assert.equal(context.getCurrentTheme(), 'dark');
   context.toggleTheme();
   assert.equal(context.getCurrentTheme(), 'light');

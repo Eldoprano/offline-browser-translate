@@ -8,6 +8,12 @@ const firefox = require('selenium-webdriver/firefox');
 const { Command } = require('selenium-webdriver/lib/command');
 const { Zip } = require('selenium-webdriver/io/zip');
 
+// The files that ship, read from build.sh so tests and packaging never drift apart.
+async function shippedFiles(root) {
+  const build = await fs.readFile(path.join(root, 'build.sh'), 'utf8');
+  return build.match(/^FILES="([^"]+)"/m)[1].split(/\s+/);
+}
+
 // Uses a real Firefox-family binary and a fresh WebDriver profile. Does not
 // attach to, change preferences in, or close the user's normal browser profile.
 // FIREFOX_BINARY also accepts Mullvad's actual browser binary (not its launcher).
@@ -37,7 +43,7 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  for (const file of ['background.js', 'cache.js', 'content.js', 'languages.js', 'popup', 'options', 'translator', 'icons']) {
+  for (const file of await shippedFiles(root)) {
     await fs.cp(path.join(root, file), path.join(extensionPath, file), { recursive: true });
   }
   await fs.copyFile(path.join(__dirname, 'harness.html'), path.join(extensionPath, 'test-harness.html'));
@@ -133,8 +139,8 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
 
     await check('translator works and theme toggles repeatedly', async () => {
       await driver.get(url('translator/translator.html'));
-      await textIs('modelName', 'firefox-test');
-      await textIs('sourceLangName', 'Unspecified');
+      await textIs('modelTriggerLabel', 'firefox-test');
+      await textIs('sourceLangName', 'Detect language');
       await (await element('sourceText')).sendKeys('Hello world');
       await (await element('translateBtn')).click();
       await textIs('targetOutput', 'Hallo Welt');

@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Local Translator</title>
+    <link rel="stylesheet" href="../picker.css">
     <link rel="stylesheet" href="translator.css">
     <link rel="icon" href="../icons/icon48.png" type="image/png">
 </head>
@@ -20,8 +21,22 @@
                 </div>
             </div>
             <div class="header-right">
-                <div class="model-badge" id="modelBadge" title="Active model">
-                    <span class="model-name" id="modelName">Loading model...</span>
+                <div class="lang-picker model-picker" id="modelPickerEl">
+                    <button type="button" id="modelTrigger" class="lang-picker-trigger model-picker-trigger"
+                        aria-haspopup="listbox" aria-expanded="false" aria-label="Model" disabled>
+                        <span id="modelTriggerLabel" class="lang-picker-label">Loading models...</span>
+                        <svg class="lang-picker-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="6 9 12 15 18 9"></polyline>
+                        </svg>
+                    </button>
+                    <div id="modelMenu" class="lang-picker-menu" hidden>
+                        <div class="lang-picker-search-wrap">
+                            <input type="text" id="modelSearch" class="lang-picker-search" placeholder="Search models…"
+                                autocomplete="off" spellcheck="false" aria-label="Search models">
+                        </div>
+                        <ul id="modelList" class="lang-picker-list" role="listbox" tabindex="-1"></ul>
+                    </div>
                 </div>
                 <div class="status-indicator" id="statusIndicator" title="Checking connection...">
                     <span class="status-dot"></span>
@@ -41,7 +56,7 @@
                     <div class="panel-header">
                         <div class="lang-selector" id="sourceLangSelector">
                             <button class="lang-selector-btn" id="sourceLangBtn" type="button" aria-expanded="false" aria-controls="sourceLangDropdown" aria-label="Source language">
-                                <span class="lang-name" id="sourceLangName">Unspecified</span>
+                                <span class="lang-name" id="sourceLangName">Detect language</span>
                                 <span class="lang-arrow">▾</span>
                             </button>
                             <div class="lang-dropdown" id="sourceLangDropdown">
@@ -117,7 +132,6 @@
                     </span>
                 </button>
                 <span class="keyboard-hint">Ctrl + Enter</span>
-                <p id="sourceHint" class="source-hint" hidden>This model needs a source language. Choose it above before translating.</p>
             </div>
         </main>
 
@@ -134,6 +148,7 @@
     </div>
 
     <script src="../languages.js"></script>
+    <script src="../picker.js"></script>
     <script src="translator.js"></script>
 </body>
 

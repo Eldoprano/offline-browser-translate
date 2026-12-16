@@ -15,7 +15,6 @@
     outline-offset: 3px;
 }
 
-.source-hint { font-size: 13px; color: var(--text-primary); max-width: 36ch; }
 button:disabled { cursor: not-allowed; opacity: 0.5; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -272,21 +271,22 @@ body {
 }
 
 /* Model Badge */
-.model-badge {
+.model-picker .model-picker-trigger {
+    max-width: 240px;
     padding: 0.4rem 0.8rem;
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
     border-radius: 20px;
+    font-family: monospace;
     font-size: 0.78rem;
     color: var(--text-secondary);
-    max-width: 220px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
-.model-name {
-    font-family: monospace;
+.model-picker .lang-picker-menu {
+    left: auto;
+    right: 0;
+    width: 300px;
+    font-family: inherit;
 }
 
 /* Theme Toggle */

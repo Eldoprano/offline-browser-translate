@@ -21,7 +21,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/firefox" "$OUT/chrome"
 
 # Everything that ships. Anything not listed here stays out of the package.
-FILES="background.js cache.js content.js languages.js icons options popup translator"
+FILES="background.js cache.js content.js languages.js picker.js picker.css icons options popup translator"
 
 for target in firefox chrome; do
     for f in $FILES; do

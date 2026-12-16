@@ -52,8 +52,12 @@ const els = {
     // Status & Model
     statusIndicator: document.getElementById('statusIndicator'),
     statusText: document.getElementById('statusText'),
-    modelName: document.getElementById('modelName'),
-    modelBadge: document.getElementById('modelBadge'),
+    modelPickerEl: document.getElementById('modelPickerEl'),
+    modelTrigger: document.getElementById('modelTrigger'),
+    modelTriggerLabel: document.getElementById('modelTriggerLabel'),
+    modelMenu: document.getElementById('modelMenu'),
+    modelSearch: document.getElementById('modelSearch'),
+    modelList: document.getElementById('modelList'),
 
     // Source
     sourceLangBtn: document.getElementById('sourceLangBtn'),
@@ -122,9 +126,25 @@ function toggleTheme() {
 // Language Selector
 // ============================================================================
 
-// Unspecified is valid unless the effective prompt needs a source language.
+// "Detect language" sends no source language, unless the model's prompt needs
+// one: then the browser's built-in detector (on this computer) picks it.
 const AUTO_SOURCE_CODE = 'auto';
-const AUTO_SOURCE_LABEL = 'Unspecified';
+const AUTO_SOURCE_LABEL = 'Detect language';
+const FALLBACK_SOURCE_CODE = 'en';
+
+// Detect the language of the text with the browser's offline detector.
+// Falls back to English when the detector is unsure or unavailable.
+async function detectSourceLanguage(text) {
+    try {
+        const result = await browserAPI.i18n.detectLanguage(text);
+        for (const { language } of (result && result.languages) || []) {
+            if (LANGUAGES[language]) return language;
+            const base = language.split('-')[0];
+            if (LANGUAGES[base]) return base;
+        }
+    } catch (e) { /* detector unavailable: use the fallback */ }
+    return FALLBACK_SOURCE_CODE;
+}
 
 function langDisplayName(code) {
     return code === AUTO_SOURCE_CODE ? AUTO_SOURCE_LABEL : (LANGUAGES[code] || code);
@@ -153,7 +173,7 @@ function buildLanguageSelector(type) {
         autoItem.type = 'button';
         autoItem.className = 'lang-item' + (currentLang === AUTO_SOURCE_CODE ? ' active' : '');
         autoItem.dataset.code = AUTO_SOURCE_CODE;
-        autoItem.dataset.name = 'unspecified auto';
+        autoItem.dataset.name = 'detect language auto';
         const autoCodeSpan = document.createElement('span');
         autoCodeSpan.className = 'lang-code';
         autoCodeSpan.textContent = '—';
@@ -314,13 +334,15 @@ async function translateText() {
         showTranslationError('No model available. Start Ollama or LMStudio and reload.');
         return;
     }
-    if (requiresSourceLanguage(currentSettings, selectedModel) && sourceLanguage === AUTO_SOURCE_CODE) {
-        openDropdown('source');
-        return;
-    }
 
     isTranslating = true;
     setTranslatingUI(true);
+
+    let requestSource = sourceLanguage;
+    if (sourceLanguage === AUTO_SOURCE_CODE && requiresSourceLanguage(currentSettings, selectedModel)) {
+        requestSource = await detectSourceLanguage(text);
+        els.sourceLangName.textContent = `${LANGUAGES[requestSource]} (detected)`;
+    }
 
     try {
         const leadingSpace = rawText.match(/^\s*/)[0];
@@ -333,7 +355,7 @@ async function translateText() {
             type: 'TRANSLATE',
             texts: textItems,
             targetLanguage: targetLanguage,
-            sourceLanguage: sourceLanguage
+            sourceLanguage: requestSource
         });
 
         if (!response) throw new Error('The extension did not respond. Try translating again.');
@@ -386,9 +408,7 @@ function setTranslatingUI(translating) {
 }
 
 function updateActionState() {
-    const needsSource = requiresSourceLanguage(currentSettings, selectedModel) && sourceLanguage === AUTO_SOURCE_CODE;
-    document.getElementById('sourceHint').hidden = !needsSource;
-    els.translateBtn.disabled = isTranslating || !selectedModel || !els.sourceText.value.trim() || needsSource;
+    els.translateBtn.disabled = isTranslating || !selectedModel || !els.sourceText.value.trim();
     els.swapBtn.disabled = isTranslating || sourceLanguage === AUTO_SOURCE_CODE;
 }
 
@@ -546,17 +566,71 @@ function autoSelectModel(models) {
     return models[0];
 }
 
+// Same searchable, pinnable model picker as the popup (picker.js).
+let allModels = [];
+const modelPicker = createPicker({
+    els: {
+        picker: els.modelPickerEl,
+        trigger: els.modelTrigger,
+        label: els.modelTriggerLabel,
+        menu: els.modelMenu,
+        search: els.modelSearch,
+        list: els.modelList,
+    },
+    getItems: () => allModels,
+    getId: (m) => m.id,
+    getName: (m) => m.name || m.id,
+    restGroupLabel: 'All models',
+    emptyText: () => allModels.length === 0 ? 'No models available' : 'No models match your search',
+    labelFor: (id) => {
+        const m = allModels.find(x => x.id === id);
+        return m ? (m.name || m.id) : (id || 'Select a model');
+    },
+    decorateOption: (li, m) => {
+        const badge = document.createElement('span');
+        badge.className = `model-provider-badge model-provider-badge--${m.provider}`;
+        badge.textContent = m.provider;
+        li.appendChild(badge);
+    },
+});
+
+function selectModel(model) {
+    selectedModel = model.id;
+    selectedModelProvider = model.provider;
+    modelPicker.setValue(model.id);
+    els.modelTrigger.title = `Model: ${model.id} (${model.provider})`;
+}
+
+function initModelPicker() {
+    modelPicker.onChange = async (id) => {
+        const model = allModels.find(m => m.id === id);
+        if (!model) return;
+        selectModel(model);
+        currentSettings.selectedModel = id;
+        updateActionState();
+        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { selectedModel: id } });
+    };
+    modelPicker.onPinnedChange = async (pinned) => {
+        currentSettings.pinnedModels = pinned;
+        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { pinnedModels: pinned } });
+    };
+    modelPicker.init();
+}
+
 async function loadModels() {
-    els.modelName.textContent = 'Loading...';
+    els.modelTrigger.disabled = true;
+    els.modelTriggerLabel.textContent = 'Loading models...';
 
     try {
         const response = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS' });
         if (response.error) throw new Error(response.error);
-        const models = response.models || [];
+        allModels = response.models || [];
+        const ids = new Set(allModels.map(m => m.id));
+        modelPicker.setPinned((currentSettings.pinnedModels || []).filter(id => ids.has(id)));
 
-        if (models.length === 0) {
-            els.modelName.textContent = 'No models';
-            els.modelBadge.title = 'No models found. Make sure Ollama or LMStudio has models loaded.';
+        if (allModels.length === 0) {
+            els.modelTriggerLabel.textContent = 'No models';
+            els.modelTrigger.title = 'No models found. Make sure Ollama or LMStudio has models loaded.';
             selectedModel = null;
             return;
         }
@@ -564,32 +638,32 @@ async function loadModels() {
         // Use settings model if it exists in the list, otherwise auto-select
         let chosen = null;
         if (currentSettings.selectedModel) {
-            chosen = models.find(m => m.id === currentSettings.selectedModel);
+            chosen = allModels.find(m => m.id === currentSettings.selectedModel);
         }
         if (!chosen) {
-            chosen = autoSelectModel(models);
+            chosen = autoSelectModel(allModels);
         }
 
         if (chosen) {
-            selectedModel = chosen.id;
-            selectedModelProvider = chosen.provider;
-            els.modelName.textContent = chosen.name || chosen.id;
-            els.modelBadge.title = `Model: ${chosen.id} (${chosen.provider})`;
+            selectModel(chosen);
+            els.modelTrigger.disabled = false;
 
             // Request format is derived from the model automatically (requestFormat: 'auto')
-            // by the background script — no need to set it here.
+            // by the background script, so there is nothing to set here.
 
-            // Save the selected model to settings so background.js uses it
-            currentSettings.selectedModel = chosen.id;
-            await browserAPI.runtime.sendMessage({
-                type: 'SAVE_SETTINGS',
-                settings: { selectedModel: chosen.id }
-            });
+            if (currentSettings.selectedModel !== chosen.id) {
+                // Save the auto-selected model so background.js uses it
+                currentSettings.selectedModel = chosen.id;
+                await browserAPI.runtime.sendMessage({
+                    type: 'SAVE_SETTINGS',
+                    settings: { selectedModel: chosen.id }
+                });
+            }
         }
     } catch (e) {
         console.error('Failed to load models:', e);
-        els.modelName.textContent = 'Error';
-        els.modelBadge.title = 'Failed to load models';
+        els.modelTriggerLabel.textContent = 'Error';
+        els.modelTrigger.title = 'Failed to load models';
     } finally {
         updateActionState();
     }
@@ -705,7 +779,11 @@ function setupEventListeners() {
     });
 
     // Character count
-    els.sourceText.addEventListener('input', updateCharCount);
+    els.sourceText.addEventListener('input', () => {
+        updateCharCount();
+        // A detected language belongs to the old text; show "Detect language" again.
+        if (sourceLanguage === AUTO_SOURCE_CODE) els.sourceLangName.textContent = AUTO_SOURCE_LABEL;
+    });
 
     // Clear
     els.clearBtn.addEventListener('click', clearSource);
@@ -751,6 +829,7 @@ async function init() {
     setupEventListeners();
 
     // Check provider status & load models
+    initModelPicker();
     await Promise.all([checkStatus(), loadModels()]);
 
     // Update char count

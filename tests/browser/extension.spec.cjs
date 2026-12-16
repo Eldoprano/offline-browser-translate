@@ -3,6 +3,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 
+// The files that ship, read from build.sh so tests and packaging never drift apart.
+async function shippedFiles(root) {
+  const build = await fs.readFile(path.join(root, 'build.sh'), 'utf8');
+  return build.match(/^FILES="([^"]+)"/m)[1].split(/\s+/);
+}
+
 // Run the packaged Chromium extension, including its real service worker and
 // browser storage. Only the model server is a deterministic local test double.
 const test = base.extend({
@@ -30,7 +36,7 @@ const test = base.extend({
     const root = path.resolve(__dirname, '../..');
     const extensionPath = testInfo.outputPath('extension');
     await fs.mkdir(extensionPath, { recursive: true });
-    for (const file of ['background.js', 'cache.js', 'content.js', 'languages.js', 'popup', 'options', 'translator', 'icons']) {
+    for (const file of await shippedFiles(root)) {
       await fs.cp(path.join(root, file), path.join(extensionPath, file), { recursive: true });
     }
     const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
@@ -92,10 +98,10 @@ test('refreshing an empty model list disables translation and shows recovery', a
   await expect(e.page.locator('#setup-banner')).toContainText('No translation models found');
 });
 
-test('translator accepts unspecified source, translates with keyboard, and clears both panes', async ({ extension: e }) => {
+test('translator accepts a detected source, translates with keyboard, and clears both panes', async ({ extension: e }) => {
   await e.page.goto(e.url('translator/translator.html'));
-  await expect(e.page.locator('#modelName')).toHaveText('local-test');
-  await expect(e.page.locator('#sourceLangName')).toHaveText('Unspecified');
+  await expect(e.page.locator('#modelTriggerLabel')).toHaveText('local-test');
+  await expect(e.page.locator('#sourceLangName')).toHaveText('Detect language');
   await expect(e.page.locator('#translateBtn')).toBeDisabled();
   await expect(e.page.locator('#swapBtn')).toBeDisabled();
   await e.page.getByRole('textbox', { name: 'Text to translate' }).fill('Hello world');
@@ -111,19 +117,19 @@ test('translator accepts unspecified source, translates with keyboard, and clear
   await expect(e.page.locator('#translateBtn')).toBeDisabled();
 });
 
-test('source-dependent custom prompts request a language and support keyboard selection', async ({ extension: e }) => {
+test('source-dependent custom prompts detect the language and support keyboard selection', async ({ extension: e }) => {
   await e.worker.evaluate(() => saveSettings({ requestFormat: 'custom', customPrompts: {
     custom: { system: '', user: 'Translate from {{sourceLang}} to {{targetLanguage}}: {{texts}}' }
   } }));
   await e.page.goto(e.url('translator/translator.html'));
-  await e.page.locator('#sourceText').fill('Hello world');
-  await expect(e.page.locator('#sourceHint')).toBeVisible();
-  await expect(e.page.locator('#translateBtn')).toBeDisabled();
+  await e.page.locator('#sourceText').fill('Hello world, this is a short English sentence.');
+  await expect(e.page.locator('#translateBtn')).toBeEnabled();
+  await e.page.locator('#translateBtn').click();
+  await expect(e.page.locator('#sourceLangName')).toHaveText('English (detected)');
   await e.page.getByRole('button', { name: 'Source language', exact: true }).click();
   await e.page.getByRole('textbox', { name: 'Search source languages' }).fill('English');
   await e.page.locator('#sourceLangPinned').getByRole('button', { name: 'English', exact: true }).press('Enter');
-  await expect(e.page.locator('#sourceHint')).toBeHidden();
-  await expect(e.page.locator('#translateBtn')).toBeEnabled();
+  await expect(e.page.locator('#sourceLangName')).toHaveText('English');
   await e.page.locator('#targetLangBtn').click();
   await e.page.locator('#targetLangSearch').press('Escape');
   await expect(e.page.locator('#targetLangBtn')).toBeFocused();
