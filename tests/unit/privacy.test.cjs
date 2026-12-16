@@ -68,11 +68,29 @@ test('an in-flight translation cannot repopulate the cache after clear', async (
   assert.equal(await ctx.cacheCount(), 0);
 });
 
-test('cache deletion failures are reported rather than acknowledged as success', async () => {
+test('clearing succeeds when the browser blocks the disk cache (Mullvad)', async () => {
   const env = environment({ indexedDB: { open() { throw new Error('Disk denied'); } } });
   const result = await env.message({ type: 'CLEAR_CACHE' });
+  assert.equal(result.ok, true);
+});
+
+test('cache deletion failures are reported rather than acknowledged as success', async () => {
+  const failingDb = {
+    objectStoreNames: { contains: () => true },
+    transaction() {
+      const tx = { error: new Error('Disk full'), objectStore: () => ({ clear() {} }) };
+      setTimeout(() => tx.onabort(), 0);
+      return tx;
+    }
+  };
+  const env = environment({ indexedDB: { open() {
+    const req = {};
+    setTimeout(() => { req.result = failingDb; req.onsuccess(); }, 0);
+    return req;
+  } } });
+  const result = await env.message({ type: 'CLEAR_CACHE' });
   assert.equal(result.ok, false);
-  assert.match(result.error, /Disk denied/);
+  assert.match(result.error, /Disk full/);
 });
 
 test('private tabs use the cache like normal tabs (Mullvad is private everywhere)', async () => {

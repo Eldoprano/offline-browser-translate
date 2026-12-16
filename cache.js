@@ -217,12 +217,20 @@
         await loadSession();
         session.clear();
         await saveSession();
-        return openDB().then(db => new Promise((resolve, reject) => {
+        let db;
+        try { db = await openDB(); }
+        catch (_) {
+            // The browser blocks IndexedDB (e.g. Mullvad), so this context could
+            // not have saved anything there: nothing on disk to clear.
+            approxCount = 0;
+            return;
+        }
+        return new Promise((resolve, reject) => {
             const tx = db.transaction(STORE, 'readwrite');
             tx.objectStore(STORE).clear();
             tx.oncomplete = () => { approxCount = 0; resolve(); };
             tx.onerror = tx.onabort = () => reject(tx.error || new Error('Cache clear failed'));
-        }));
+        });
     }
 
     // Entry count for display. IndexedDB count when available (authoritative, since

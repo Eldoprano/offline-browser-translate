@@ -215,6 +215,9 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
       const second = await message(request);
       assert.equal(second.fromCache, 1, second.error);
       assert.equal((await message({ type: 'CACHE_COUNT' })).count, 1);
+      const cleared = await message({ type: 'CLEAR_CACHE' });
+      assert.equal(cleared.ok, true, cleared.error);
+      assert.equal((await message({ type: 'CACHE_COUNT' })).count, 0);
     });
 
     await check('Firefox manifest stays compatible', async () => {
