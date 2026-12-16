@@ -449,22 +449,8 @@ footer {
   border-top: 1px solid var(--bg-tertiary);
 }
 
-footer p {
-  font-size: 11px;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-}
-
 .translator-shortcut {
   width: 100%;
-  margin-bottom: 12px;
-}
-
-footer p {
-  line-height: 1.5;
 }
 
 :focus-visible {
