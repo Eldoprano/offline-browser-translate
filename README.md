@@ -2,13 +2,13 @@
   <img src="assets/logo.png" width="48" valign="middle"> Local LLM Translator
 </h1>
 
-A privacy-focused browser extension that translates web pages using local LLMs (Ollama or LMStudio). **Your data never leaves your machine.**
+A privacy-focused browser extension that translates web pages using your own model server (Ollama or an OpenAI-compatible server). **Local by default, with no analytics.** If you configure a remote server or a server-side cloud model, your text leaves this device.
 
 [![Get the Add-on](https://extensionworkshop.com/assets/img/documentation/publish/get-the-addon-178x60px.dad84b42.png)](https://addons.mozilla.org/en-GB/firefox/addon/local-llm-translator/)
 
 ## Features
 
-- 🔒 **100% Private** - All translations happen on your local machine via Ollama or LMStudio
+- 🔒 **Local by default** - Translate with models running on your own machine via Ollama or LMStudio
 - 🎯 **Smart Prioritization** - Visible content and headings are translated first
 - 🌍 **Many Languages** - Supports many many languages :3
 - ⚡ **Translation Cache** - Optional: translate identical text once and reuse it (great for forums). Off by default; stored locally with a session-only or persistent mode
@@ -28,6 +28,8 @@ With a translation-capable model loaded (e.g. `TranslateGemma`, `tencent.hunyuan
 ## Installation
 
 ### Firefox / Mullvad Browser
+
+Firefox **140 ESR or newer** is the supported desktop baseline, including Mullvad releases based on Firefox 140. Allow the extension to run in private windows when using Mullvad's always-private browsing mode. Cache and appearance preferences degrade gracefully if the browser blocks storage; translation does not require IndexedDB or DOM localStorage.
 1. Go to `about:debugging#/runtime/this-firefox`
 2. Click **Load Temporary Add-on**
 3. Select the `manifest.json` file
@@ -63,10 +65,10 @@ The extension will:
 
 This extension is designed to be privacy-focused:
 
-- ✅ Only connects to `localhost` - no external network requests
+- ✅ Uses local model servers by default; custom remote servers require host permission
 - ✅ No analytics or tracking
 - ✅ No data collection
-- ✅ Minimal permissions (only `localhost` host permissions)
+- ✅ Only `localhost` and IPv4 loopback host permissions by default; all-site features and custom hosts are opt-in
 - ✅ The translation cache is **off by default**. When enabled it is stored **locally** (in memory, or IndexedDB for the persistent mode) and never leaves your machine; it can be set to clear on browser close, turned off, or cleared at any time
 
 ## Settings
@@ -101,12 +103,12 @@ To avoid re-translating the same text over and over (forum boilerplate, menus, u
 
 - **Modes (Options → Translation Cache):**
   - **Don't cache** (default) — every segment is translated fresh.
-  - **Until I close the browser** — cache speeds things up while you browse, then is wiped on the next browser start. Kept in memory, so nothing translation-related lingers on disk between sessions. Works in every browser.
+  - **Until I close the browser** — source text and translations stay in browser memory (`storage.session`), including across background-worker restarts. They are cleared when the browser closes or the extension is reloaded. If session storage is unavailable, the cache lasts only as long as the background context. No translations are written to disk in this mode.
   - **Keep across sessions** — cache persists on disk (IndexedDB) until you clear it. Best for repeatedly visiting the same sites. Hardened browsers that block IndexedDB (e.g. Mullvad/Tor-based Firefox) disable this option automatically and fall back to the in-memory session cache.
-- **What's cached:** the translated output for each source text segment, stored locally (in memory, or IndexedDB for the persistent mode) — nothing is uploaded.
-- **How it's keyed:** by the source text plus everything that determines the model's output — model, source & target language, request format, prompt template, structured-output mode, and temperature. Changing any of these yields fresh translations instead of stale cached ones, so the cache never serves output that wouldn't match your current settings.
+- **What's cached:** both the original source text (in the key) and its translated output, stored locally. Private tabs bypass the shared cache entirely.
+- **How it's keyed:** by source text, provider, server URL, model, source and target language, request format, prompt template, structured-output mode, temperature, context size, and glossary. Changing these settings requires a fresh translation. The server can change a model behind the same name; clear the cache after replacing model weights.
 - **De-duplication:** within a single page, identical strings are translated only once and the result is reused for every occurrence (this happens regardless of cache mode).
-- **Clearing:** use **Clear cache** to wipe it at any time (the button shows the current entry count). The cache is capped (oldest entries are evicted first).
+- **Clearing:** use **Clear cache** to erase both session and persistent entries. Turning caching off stops reuse; it does not delete existing entries. An in-flight request cannot restore entries after a clear. Session storage is bounded to 2,000 entries and one million characters; persistent storage has a soft entry cap. Updates and browser startup remove legacy disk-backed session caches when session mode is selected.
 
 ## Glossary
 
@@ -134,12 +136,56 @@ Whole-segment matches take priority over the translation cache, and loading or c
 
 ## Development
 
-The codebase is intentionally simple with no build step or dependencies:
+The shipped extension is vanilla JavaScript with no runtime dependencies or bundler. Development dependencies are used only for automated tests:
 
 - Pure vanilla JavaScript
 - No external libraries
 - No bundler required
 - Works directly in the browser
+
+### Automated tests
+
+First-time setup:
+
+```sh
+npm ci
+npx playwright install chromium
+```
+
+Then run **`npm test`** after changes. No running LLM, GPU, API key, or paid service is needed.
+
+Install Firefox 140+ locally too. Selenium downloads Mozilla's geckodriver on its first run; set `GECKODRIVER` to an existing driver path for an offline setup. Every test uses a disposable browser profile, never your normal Firefox or Mullvad profile.
+
+- `npm run test:unit` checks cache privacy and isolation, private-tab handling, prompt overrides, source-language requirements, timeout handling, host permissions, and server-specific model caching.
+- `npm run test:firefox` installs the real Firefox extension and checks the popup, translator, settings persistence, page translation/restoration, session caching, and private-request handling.
+- `npm run test:chromium` runs the complementary Chromium extension checks. `npm run test:browser` runs Firefox first, then Chromium.
+- `npm run test:ui` opens Playwright's interactive runner. Failed browser tests save screenshots and traces in `test-results/`; use `npx playwright show-report` to inspect the report.
+
+On Linux, run the same suite against an installed Mullvad binary or a Firefox profile with storage restrictions:
+
+```sh
+FIREFOX_BINARY=/usr/lib/mullvad-browser/mullvadbrowser.real npm run test:firefox
+FIREFOX_BLOCK_STORAGE=1 npm run test:firefox
+```
+
+Adjust the Mullvad path for your installation; use its browser binary, not a launcher that opens your regular profile. The test enables private-window access only for the temporary test add-on. Firefox checkpoints each completed check to `test-results-firefox/` and saves screenshots on failure. Some Firefox builds exempt extension origins from global storage preferences; unit tests explicitly simulate denied storage APIs as well.
+
+GitHub Actions checks Firefox 140, current Firefox ESR, restricted-storage Firefox, and Chromium on pushes and pull requests, with ten-minute job limits and failure artifacts. These checks cover extension behaviour, not model quality or every provider's CORS configuration. A real-model smoke check is still recommended before a store release. Mullvad can be tested locally with the command above; the CI Firefox variants do not establish full Mullvad compatibility.
+
+### Packaging a release
+
+`./build.sh` writes store-ready zips to `dist/`. The code is copied verbatim;
+the only thing it changes is `manifest.json`, because the two stores disagree
+about one key: Chrome MV3 only understands `background.service_worker`, Firefox
+MV3 only `background.scripts`, and each warns about the other. The committed
+manifest keeps both so a plain checkout loads in either browser, and the script
+drops the irrelevant one per target.
+
+Validate the Firefox package the same way AMO does:
+
+```
+npx web-ext lint --source-dir dist/firefox
+```
 
 ### Debug Logging
 
