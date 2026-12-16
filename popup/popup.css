@@ -623,7 +623,6 @@ textarea.highlight-vars {
   background: var(--bg-tertiary);
   padding: 8px 10px;
   border-radius: var(--border-radius);
-  margin-bottom: 8px;
 }
 
 .source-lang-group label {
@@ -640,8 +639,8 @@ textarea.highlight-vars {
 }
 
 .small-select {
-  padding: 4px 8px;
-  font-size: 11px;
+  padding: 6px 8px;
+  font-size: 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--bg3);
   border-radius: 4px;

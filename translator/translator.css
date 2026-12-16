@@ -365,6 +365,7 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    min-height: 2.4rem;
     padding: 0.5rem 1rem;
     border-top: 1px solid var(--border-color);
     font-size: 0.8rem;

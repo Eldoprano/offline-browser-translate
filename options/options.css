@@ -841,14 +841,6 @@ input:checked + .slider::before {
 /* ============================================================
    Format description
    ============================================================ */
-.format-description {
-    font-style: italic;
-    padding: 5px 8px;
-    background: var(--bg-secondary);
-    border-radius: var(--radius-sm);
-    margin-top: 2px;
-}
-
 /* ============================================================
    Cache
    ============================================================ */
