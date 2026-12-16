@@ -338,8 +338,16 @@ function translationKey() {
     return [els.sourceText.value.trim(), sourceLanguage, targetLanguage, selectedModel].join('\u0000');
 }
 
+function isLive() {
+    return els.liveMode.getAttribute('aria-pressed') === 'true';
+}
+
+function setLive(on) {
+    els.liveMode.setAttribute('aria-pressed', String(on));
+}
+
 function scheduleLiveTranslation() {
-    if (!els.liveMode.checked) return;
+    if (!isLive()) return;
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => {
         liveTimer = null;
@@ -349,7 +357,7 @@ function scheduleLiveTranslation() {
 
 function runLiveTranslation() {
     // A running request picks up the newest text when it finishes (see translateText).
-    if (!els.liveMode.checked || isTranslating) return;
+    if (!isLive() || isTranslating) return;
     if (!els.sourceText.value.trim() || translationKey() === lastTranslatedKey) return;
     translateText();
 }
@@ -819,10 +827,12 @@ function setupEventListeners() {
         scheduleLiveTranslation();
     });
 
-    els.liveMode.addEventListener('change', async () => {
-        currentSettings.translatorLiveMode = els.liveMode.checked;
+    els.liveMode.addEventListener('click', async () => {
+        const on = !isLive();
+        setLive(on);
+        currentSettings.translatorLiveMode = on;
         scheduleLiveTranslation();
-        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { translatorLiveMode: els.liveMode.checked } });
+        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { translatorLiveMode: on } });
     });
 
     // Clear
@@ -865,7 +875,7 @@ async function init() {
     buildLanguageSelector('source');
     buildLanguageSelector('target');
 
-    els.liveMode.checked = !!currentSettings.translatorLiveMode;
+    setLive(!!currentSettings.translatorLiveMode);
 
     // Setup events
     setupEventListeners();

@@ -744,16 +744,42 @@ body {
 .live-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
-    font-size: 0.85rem;
+    gap: 0.5rem;
+    padding: 0.4rem 0.9rem;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 20px;
+    font: inherit;
+    font-size: 0.8rem;
     color: var(--text-secondary);
     cursor: pointer;
-    user-select: none;
+    transition: var(--transition);
 }
 
-.live-toggle input {
-    accent-color: var(--accent);
-    cursor: pointer;
+.live-toggle:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
+.live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    opacity: 0.5;
+    transition: var(--transition);
+}
+
+.live-toggle[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-glow);
+    color: var(--accent);
+}
+
+.live-toggle[aria-pressed="true"] .live-dot {
+    background: var(--accent);
+    opacity: 1;
+    box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
 /* Spinner */

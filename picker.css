@@ -50,6 +50,7 @@
 
 /* Dropdown menu */
 .lang-picker-menu {
+  min-width: 260px;
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
@@ -85,6 +86,8 @@
 }
 
 .lang-picker-list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-hover, var(--bg3)) transparent;
   list-style: none;
   margin: 0;
   padding: 4px;
@@ -117,6 +120,8 @@
 }
 
 .lang-option-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
