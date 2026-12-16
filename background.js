@@ -1015,7 +1015,15 @@ async function translate(textItems, targetLanguage, settings) {
     // picked explicitly or reached via 'auto' detection — the override is keyed
     // by the resolved format either way.
     const override = settings.customPrompts && settings.customPrompts[format];
-    const systemTemplate = (override && override.system) || template.system;
+    // An override wins even when it's an empty string. Clearing the system prompt
+    // is a deliberate, supported choice: it's exactly how the built-in
+    // TranslateGemma and Hunyuan formats are defined. With `||` here, an emptied
+    // prompt would silently resurrect the built-in text (issue #26).
+    const systemTemplate = override && typeof override.system === 'string'
+        ? override.system
+        : template.system;
+    // The user prompt is the only place {{texts}} can appear, so a blank one
+    // would send the model nothing at all. Fall back rather than break.
     const userTemplate = (override && override.user) || template.user;
     if (/\{\{source(?:Lang|Code)\}\}/.test(systemTemplate + userTemplate)
         && (!settings.sourceLanguage || settings.sourceLanguage === 'auto')) {

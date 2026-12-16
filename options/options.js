@@ -112,6 +112,7 @@ const elements = {
     formatDescription: document.getElementById('formatDescription'),
     promptEditor: document.getElementById('promptEditor'),
     promptEditorHint: document.getElementById('promptEditorHint'),
+    resetPromptTemplate: document.getElementById('resetPromptTemplate'),
     systemPrompt: document.getElementById('systemPrompt'),
     userPrompt: document.getElementById('userPrompt'),
     maxTokens: document.getElementById('maxTokens'),
@@ -919,6 +920,45 @@ function getEffectiveFormat() {
 let promptDrafts = {};
 let activePromptFormat = null;
 
+function builtinPrompt(format) {
+    return PROMPT_TEMPLATES[format] || PROMPT_TEMPLATES.default;
+}
+
+// Record whatever the editor is currently showing as `format`'s draft. An
+// empty system prompt is a real edit and must be kept verbatim (issue #26), so
+// nothing here treats '' as "unset". Text identical to the built-in is the one
+// case that drops the override entirely, which is both what Reset needs and
+// what keeps future built-in tweaks flowing through to untouched formats.
+function captureDraft(format) {
+    if (!format || format === 'auto') return;
+    if (!elements.systemPrompt || !elements.userPrompt) return;
+
+    const system = elements.systemPrompt.value;
+    const user = elements.userPrompt.value;
+    const builtin = builtinPrompt(format);
+
+    if (system === builtin.system && user === builtin.user) {
+        delete promptDrafts[format];
+        if (currentSettings.customPrompts) delete currentSettings.customPrompts[format];
+        return;
+    }
+    promptDrafts[format] = { system, user };
+}
+
+// Fill the editor for `format`, preferring (in order) an unsaved draft, a saved
+// override, then the built-in. `??` rather than `||` so a saved empty prompt
+// stays empty instead of falling back to the built-in text.
+function loadPromptEditor(format) {
+    if (!elements.systemPrompt || !elements.userPrompt) return;
+
+    const override = currentSettings.customPrompts && currentSettings.customPrompts[format];
+    const source = promptDrafts[format] || override || builtinPrompt(format);
+    elements.systemPrompt.value = source.system ?? '';
+    elements.userPrompt.value = source.user ?? '';
+    elements.systemPrompt.dispatchEvent(new Event('input'));
+    elements.userPrompt.dispatchEvent(new Event('input'));
+}
+
 // Update format description and prompt editor. 'auto' has no single template —
 // it resolves to a concrete format per model — so the editor is hidden while
 // it's selected. For any concrete format, shows (in priority order) an
@@ -941,23 +981,9 @@ function updateFormatDescription(format) {
     // (e.g. picking a different model while the editor is open).
     if (activePromptFormat === format) return;
 
-    if (activePromptFormat && activePromptFormat !== 'auto' && elements.systemPrompt && elements.userPrompt) {
-        promptDrafts[activePromptFormat] = {
-            system: elements.systemPrompt.value,
-            user: elements.userPrompt.value,
-        };
-    }
+    captureDraft(activePromptFormat);
+    loadPromptEditor(format);
 
-    if (elements.systemPrompt && elements.userPrompt) {
-        const draft = promptDrafts[format];
-        const override = currentSettings.customPrompts && currentSettings.customPrompts[format];
-        const builtin = PROMPT_TEMPLATES[format] || PROMPT_TEMPLATES.default;
-        const source = draft || override || builtin;
-        elements.systemPrompt.value = source.system || '';
-        elements.userPrompt.value = source.user || '';
-        elements.systemPrompt.dispatchEvent(new Event('input'));
-        elements.userPrompt.dispatchEvent(new Event('input'));
-    }
     if (elements.promptEditorHint) {
         elements.promptEditorHint.textContent =
             `Saved edits are used whenever "${format}" is active, including when Auto detects it.`;
@@ -986,12 +1012,7 @@ async function saveCurrentSettings() {
     // Whatever's currently in the editor belongs to activePromptFormat and hasn't
     // been captured into promptDrafts yet unless the user already switched away
     // from it (updateFormatDescription does that capture on every switch).
-    if (activePromptFormat && activePromptFormat !== 'auto' && elements.systemPrompt && elements.userPrompt) {
-        promptDrafts[activePromptFormat] = {
-            system: elements.systemPrompt.value,
-            user: elements.userPrompt.value,
-        };
-    }
+    captureDraft(activePromptFormat);
 
     currentSettings = {
         ...currentSettings,
@@ -1269,6 +1290,19 @@ function setupEventListeners() {
             showToast('Settings saved!');
         }
     });
+
+    // Restore the built-in prompt for the format the editor is showing. Without
+    // this there'd be no way back once a prompt is edited or cleared, short of
+    // resetting every setting.
+    if (elements.resetPromptTemplate) {
+        elements.resetPromptTemplate.addEventListener('click', () => {
+            if (!activePromptFormat || activePromptFormat === 'auto') return;
+            delete promptDrafts[activePromptFormat];
+            if (currentSettings.customPrompts) delete currentSettings.customPrompts[activePromptFormat];
+            loadPromptEditor(activePromptFormat);
+            showToast('Prompt restored. Save to keep it.');
+        });
+    }
 
     // Reset settings
     elements.resetSettings.addEventListener('click', async () => {

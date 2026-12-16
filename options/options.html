@@ -196,7 +196,10 @@
 
                         <!-- Prompt Editor -->
                         <div class="form-group span-full prompt-editor" id="promptEditor">
-                            <label>Prompt Template <span class="hint-inline">(editable)</span></label>
+                            <div class="prompt-editor-header">
+                                <label>Prompt Template <span class="hint-inline">(editable)</span></label>
+                                <button type="button" id="resetPromptTemplate" class="link-btn">Reset to built-in</button>
+                            </div>
                             <p class="hint" id="promptEditorHint"></p>
                             <div class="variables-hint">
                                 Variables: <code>{{targetLanguage}}</code> <code>{{targetCode}}</code>
