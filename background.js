@@ -86,15 +86,25 @@ Produce only the {{targetLang}} translation, without any additional explanations
 // Cache for models to avoid repeated API calls during translation
 let cachedModels = null;
 let modelsCacheTime = 0;
+let modelsCacheKey = null;
+const modelRequests = new Map();
 const MODEL_CACHE_TTL = 60000; // 60 seconds
 
 let cachedSettings = null;
+let settingsLoadPromise = null;
 
 // ============================================================================
 // Settings Management
 // ============================================================================
 
-async function loadSettings() {
+function loadSettings() {
+    if (!settingsLoadPromise) {
+        settingsLoadPromise = readSettings().finally(() => { settingsLoadPromise = null; });
+    }
+    return settingsLoadPromise;
+}
+
+async function readSettings() {
     try {
         const result = await browserAPI.storage.local.get('settings');
         cachedSettings = { ...DEFAULT_SETTINGS, ...result.settings };
@@ -107,7 +117,9 @@ async function loadSettings() {
     }
 }
 
-async function saveSettings(settings) {
+async function saveSettings(settings, expectedSettings = null) {
+    await getSettings();
+    if (expectedSettings && cachedSettings !== expectedSettings) return cachedSettings;
     // Merge defaults < cached < new so fields unknown to the caller are preserved
     cachedSettings = { ...DEFAULT_SETTINGS, ...cachedSettings, ...settings };
     debugEnabled = !!cachedSettings.debug;
@@ -116,6 +128,7 @@ async function saveSettings(settings) {
 }
 
 async function getSettings() {
+    if (settingsLoadPromise) return settingsLoadPromise;
     if (!cachedSettings) {
         return loadSettings();
     }
@@ -447,14 +460,14 @@ async function listOllamaModels(url) {
     const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
         const response = await fetch(`${url}/api/tags`, { signal: controller.signal });
-        clearTimeout(timeoutId);
         if (!response.ok) throw new Error('Failed to fetch Ollama models');
         const data = await response.json();
         return (data.models || []).map(m => ({ id: m.name, name: m.name, provider: 'ollama' }));
     } catch (e) {
-        clearTimeout(timeoutId);
         if (e.name === 'AbortError') throw new Error('Ollama model listing timed out');
         throw e;
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 
@@ -464,23 +477,35 @@ async function listLMStudioModels(url) {
     const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
         const response = await fetch(`${url}/v1/models`, { signal: controller.signal });
-        clearTimeout(timeoutId);
         if (!response.ok) throw new Error('Failed to fetch LMStudio models');
         const data = await response.json();
         return (data.data || []).map(m => ({ id: m.id, name: m.id, provider: 'lmstudio' }));
     } catch (e) {
-        clearTimeout(timeoutId);
         if (e.name === 'AbortError') throw new Error('LMStudio model listing timed out');
         throw e;
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 
 async function listModels(settings, useCache = true) {
+    const key = JSON.stringify([settings.provider, normalizeServerUrl(settings.ollamaUrl), normalizeServerUrl(settings.lmstudioUrl)]);
     // Return cached models if available and not expired
-    if (useCache && cachedModels && (Date.now() - modelsCacheTime < MODEL_CACHE_TTL)) {
+    if (useCache && key === modelsCacheKey && cachedModels && (Date.now() - modelsCacheTime < MODEL_CACHE_TTL)) {
         return cachedModels;
     }
+    if (modelRequests.has(key)) return modelRequests.get(key);
+    const request = fetchModels(settings).then(models => {
+        cachedModels = models;
+        modelsCacheKey = key;
+        modelsCacheTime = Date.now();
+        return models;
+    }).finally(() => modelRequests.delete(key));
+    modelRequests.set(key, request);
+    return request;
+}
 
+async function fetchModels(settings) {
     const models = [];
     const provider = settings.provider;
 
@@ -497,10 +522,6 @@ async function listModels(settings, useCache = true) {
     else if (provider === 'lmstudio') throw lmstudioResult.reason;
     if (ollamaResult.status === 'fulfilled') models.push(...ollamaResult.value);
     else if (provider === 'ollama') throw ollamaResult.reason;
-
-    // Update cache
-    cachedModels = models;
-    modelsCacheTime = Date.now();
 
     return models;
 }
@@ -740,6 +761,11 @@ async function autoDetectAndSelectModel() {
         if (settings.selectedModel) return null; // already configured
 
         const models = await listModels(settings, false); // force fresh fetch
+        // Discovery can take seconds. Do not overwrite a choice saved while it
+        // was running (including a provider/server change during first setup).
+        const current = await getSettings();
+        if (current.selectedModel || current.provider !== settings.provider
+            || current.ollamaUrl !== settings.ollamaUrl || current.lmstudioUrl !== settings.lmstudioUrl) return null;
         if (models.length === 0) return null;
 
         // Prefer a translation-specialized model if one is loaded, else first available.
@@ -750,7 +776,7 @@ async function autoDetectAndSelectModel() {
         await saveSettings({
             selectedModel: preferred.id,
             provider: preferred.provider
-        });
+        }, current);
         console.log(`[Background] Auto-selected model: ${preferred.id} (${preferred.provider})`);
         return preferred;
     } catch (e) {
@@ -790,6 +816,28 @@ async function getLMStudioModelState(url, modelId) {
 
 // PLAIN_TEXT_FORMATS comes from languages.js (shared with the UIs).
 
+// Keep the deadline active through body consumption, not just response headers.
+// Never follow a redirect carrying translation text to a different destination.
+async function fetchTranslation(url, body, providerName) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 300000);
+    try {
+        const response = await fetch(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body), signal: controller.signal,
+            credentials: 'omit', redirect: 'error', cache: 'no-store'
+        });
+        const data = response.ok ? await response.json() : null;
+        const error = response.ok ? '' : await response.text();
+        return { response, data, error };
+    } catch (e) {
+        if (e.name === 'AbortError') throw new Error(`${providerName} request timed out after 5 minutes`);
+        throw e;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
 async function callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutput) {
     const body = {
         model: modelId,
@@ -809,32 +857,16 @@ async function callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutpu
     if (settings.temperature !== undefined) body.options.temperature = settings.temperature;
     if (settings.numCtx) body.options.num_ctx = settings.numCtx;
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 300000);
-    let response;
-    try {
-        response = await fetch(`${normalizeServerUrl(settings.ollamaUrl)}/api/generate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: controller.signal
-        });
-    } catch (e) {
-        clearTimeout(timeoutId);
-        if (e.name === 'AbortError') throw new Error('Ollama request timed out after 5 minutes');
-        throw e;
-    }
-    clearTimeout(timeoutId);
+    const { response, data, error } = await fetchTranslation(
+        `${normalizeServerUrl(settings.ollamaUrl)}/api/generate`, body, 'Ollama');
 
     if (!response.ok) {
         if (response.status === 403) {
             throw new Error('Ollama returned 403 Forbidden. The extension is being blocked by Ollama\'s CORS policy. You need to enable CORS in Ollama.');
         }
-        const error = await response.text();
         throw new Error(`Ollama error (${response.status}): ${error || '(empty response)'}`);
     }
 
-    const data = await response.json();
     // done_reason tells us WHY generation stopped ('stop' = the model chose to end,
     // 'length' = it hit num_predict/context and was cut off mid-output). Only
     // present on newer Ollama versions; undefined on older ones.
@@ -876,7 +908,7 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
     const body = {
         model: modelId,
         messages,
-        temperature: settings.temperature || 0.3,
+        temperature: settings.temperature ?? 0.3,
         stream: false
     };
 
@@ -891,28 +923,19 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
         };
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 300000);
-    let response;
+    let result;
     try {
-        response = await fetch(`${normalizeServerUrl(settings.lmstudioUrl)}/v1/chat/completions`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: controller.signal
-        });
+        result = await fetchTranslation(
+            `${normalizeServerUrl(settings.lmstudioUrl)}/v1/chat/completions`, body, 'LMStudio');
     } catch (e) {
-        clearTimeout(timeoutId);
-        if (e.name === 'AbortError') throw new Error('LMStudio request timed out after 5 minutes');
         if (e instanceof TypeError) {
             throw new Error('Failed to connect to LMStudio. The extension is being blocked by LMStudio\'s CORS policy or the server is offline. You need to enable CORS in LMStudio.');
         }
         throw e;
     }
-    clearTimeout(timeoutId);
+    const { response, data, error } = result;
 
     if (!response.ok) {
-        const error = await response.text();
         // Older OpenAI-compatible servers (llama.cpp before mid-2024, older vLLM)
         // reject response_format json_schema with a 400. Retry once without it —
         // the prompt already asks for JSON and the parser tolerates loose output.
@@ -923,8 +946,7 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
         throw new Error(`LMStudio error: ${error}`);
     }
 
-    const data = await response.json();
-    let content = data.choices[0]?.message?.content || '';
+    let content = data.choices?.[0]?.message?.content || '';
 
     // Clean up markdown code blocks if present
     content = content.replace(/^```json\s*/, '').replace(/^```\s*/, '').replace(/\s*```$/, '');
@@ -933,7 +955,7 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
     // max_tokens/context and was cut off mid-output. Tells us definitively whether
     // a short batch was a token-budget truncation instead of having to guess from
     // the label pattern alone.
-    const finishReason = data.choices[0]?.finish_reason || null;
+    const finishReason = data.choices?.[0]?.finish_reason || null;
     debugLog(`[Background] callLMStudio: finish_reason=${finishReason || 'unknown'}`);
     return { content, finishReason };
 }
