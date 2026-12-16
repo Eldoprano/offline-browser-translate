@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Local LLM Translator",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Private translation with your own model server. Local by default, no analytics. Supports Ollama and OpenAI-compatible servers.",
   "permissions": [
     "activeTab",
