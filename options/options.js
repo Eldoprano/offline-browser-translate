@@ -1288,7 +1288,8 @@ function setupEventListeners() {
     if (elements.clearCache) {
         elements.clearCache.addEventListener('click', async () => {
             try {
-                await browserAPI.runtime.sendMessage({ type: 'CLEAR_CACHE' });
+                const response = await browserAPI.runtime.sendMessage({ type: 'CLEAR_CACHE' });
+                if (!response?.ok) throw new Error(response?.error || 'Cache clear failed');
                 await refreshCacheCount();
                 showToast('Translation cache cleared');
             } catch (e) {

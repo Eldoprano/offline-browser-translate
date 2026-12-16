@@ -972,6 +972,7 @@ function hashString(str) {
 }
 
 async function translate(textItems, targetLanguage, settings) {
+    const cacheEpoch = typeof cacheGeneration === 'function' ? cacheGeneration() : undefined;
     const modelId = settings.selectedModel;
     if (!modelId) throw new Error('No model selected');
 
@@ -1071,7 +1072,8 @@ async function translate(textItems, targetLanguage, settings) {
     const cacheEnabled = settings.cacheMode !== 'off'
         && typeof cacheGetMany === 'function' && typeof cacheKey === 'function';
     const promptSig = hashString([
-        format, wantJson ? 'json' : 'plain', String(settings.temperature),
+        provider, normalizeServerUrl(provider === 'ollama' ? settings.ollamaUrl : settings.lmstudioUrl),
+        format, wantJson ? 'json' : 'plain', String(settings.temperature), String(settings.numCtx || 0),
         systemTemplate, userTemplate,
         await getGlossarySignature(settings, targetLanguage)
     ].join('\u0000'));
@@ -1115,7 +1117,7 @@ async function translate(textItems, targetLanguage, settings) {
     let missGroups;
     if (cacheEnabled) {
         try {
-            const found = await cacheGetMany(unresolvedGroups.map(g => g.key));
+            const found = await cacheGetMany(unresolvedGroups.map(g => g.key), settings.cacheMode);
             missGroups = [];
             for (const g of unresolvedGroups) {
                 const cached = found.get(g.key);
@@ -1194,7 +1196,7 @@ async function translate(textItems, targetLanguage, settings) {
             if (results.has(g.item.id)) entries.push([g.key, results.get(g.item.id)]);
         }
         if (entries.length) {
-            try { await cacheSetMany(entries); }
+            try { await cacheSetMany(entries, settings.cacheMode, cacheEpoch); }
             catch (e) { debugWarn('[Background] cache write failed:', e && e.message); }
         }
     }
@@ -1303,7 +1305,10 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     // Pass sourceLanguage for TranslateGemma support
                     let settingsWithSource = {
                         ...settings,
-                        sourceLanguage: message.sourceLanguage || settings.sourceLanguage || 'en'
+                        sourceLanguage: message.sourceLanguage || settings.sourceLanguage || 'en',
+                        // Private browsing must never read or populate the shared cache.
+                        cacheMode: (sender.tab?.incognito || sender.incognito || message.privateContext === true)
+                            ? 'off' : settings.cacheMode
                     };
 
                     // WARNING LOG: Check if source language is missing or 'auto'
@@ -1347,7 +1352,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
                 case 'CACHE_COUNT':
                     try {
-                        sendResponse({ count: await cacheCount() });
+                        sendResponse({ count: await cacheCount(settings.cacheMode) });
                     } catch (e) {
                         sendResponse({ count: 0, error: e && e.message });
                     }
@@ -1436,26 +1441,26 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true; // Keep the message channel open for async response
 });
 
-// On browser startup, wipe the translation cache if the user chose the
-// 'session' mode (keep until the browser closes). onStartup fires when the
-// profile launches but not on extension reload/update, so within-session
-// worker restarts don't lose the cache — only a real browser restart does.
-browserAPI.runtime.onStartup.addListener(async () => {
+// Older releases stored session translations on disk. Erase those leftovers on
+// browser startup and extension update. New session data uses storage.session.
+async function clearLegacySessionCache() {
     try {
         const settings = await getSettings();
         if (settings.cacheMode === 'session' && typeof cacheClear === 'function') {
             await cacheClear();
         }
     } catch (e) {
-        // Best-effort; a failed clear just leaves the previous session's cache.
+        console.warn('Could not remove legacy disk cache; use Clear cache in settings.');
     }
-});
+}
+browserAPI.runtime.onStartup.addListener(clearLegacySessionCache);
 
 // ============================================================================
 // Context Menu
 // ============================================================================
 
 browserAPI.runtime.onInstalled.addListener(async () => {
+    await clearLegacySessionCache();
     browserAPI.contextMenus.create({
         id: "translate-page",
         title: "Translate Page",
