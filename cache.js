@@ -64,6 +64,7 @@
             sessionStorage?.set({ [SESSION_KEY]: entries }));
         return sessionWrites;
     }
+    const PROBE_KEY = '\u0000write-probe';
     let idbDisabled = false;   // flipped on once IndexedDB proves unusable, so we
                                // stop retrying (and log-spamming) for this context.
     let dbPromise = null;
@@ -118,6 +119,30 @@
             req.onblocked = () => fail(new Error('Translation cache blocked by another extension page'));
         });
         return dbPromise;
+    }
+
+    // Open the DB and prove it accepts writes. Some private-browsing setups
+    // (seen in Mullvad Browser) open IndexedDB fine but refuse every write with a
+    // ReadOnlyError, so opening alone does not mean the disk cache works.
+    let writableDbPromise = null;
+    function openWritableDB() {
+        if (idbDisabled) return Promise.reject(new Error('Translation cache unavailable'));
+        if (writableDbPromise) return writableDbPromise;
+        writableDbPromise = openDB().then(db => new Promise((resolve, reject) => {
+            try {
+                const tx = db.transaction(STORE, 'readwrite');
+                const store = tx.objectStore(STORE);
+                store.put({ k: PROBE_KEY, v: '', ts: 0 });
+                store.delete(PROBE_KEY);
+                tx.oncomplete = () => resolve(db);
+                tx.onerror = tx.onabort = () => reject(tx.error || new Error('Cache write refused'));
+            } catch (error) { reject(error); }
+        })).catch(error => {
+            idbDisabled = true;
+            writableDbPromise = null;
+            throw error;
+        });
+        return writableDbPromise;
     }
 
     // Composite, collision-free key (NUL-separated).
@@ -220,16 +245,36 @@
         let db;
         try { db = await openDB(); }
         catch (_) {
-            // The browser blocks IndexedDB (e.g. Mullvad), so this context could
-            // not have saved anything there: nothing on disk to clear.
+            // The browser blocks IndexedDB (e.g. Mullvad), so nothing was ever
+            // saved there: nothing on disk to clear.
             approxCount = 0;
             return;
         }
+        try {
+            await new Promise((resolve, reject) => {
+                try {
+                    const tx = db.transaction(STORE, 'readwrite');
+                    tx.objectStore(STORE).clear();
+                    tx.oncomplete = resolve;
+                    tx.onerror = tx.onabort = () => reject(tx.error || new Error('Cache clear failed'));
+                } catch (error) { reject(error); }
+            });
+        } catch (error) {
+            // Some browsers (seen in Mullvad) open IndexedDB but refuse all writes.
+            // If the store is empty anyway, the cache is cleared; otherwise report it.
+            const count = await idbCount(db).catch(() => -1);
+            if (count !== 0) throw error;
+        }
+        approxCount = 0;
+    }
+
+    function idbCount(db) {
         return new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE, 'readwrite');
-            tx.objectStore(STORE).clear();
-            tx.oncomplete = () => { approxCount = 0; resolve(); };
-            tx.onerror = tx.onabort = () => reject(tx.error || new Error('Cache clear failed'));
+            try {
+                const r = db.transaction(STORE, 'readonly').objectStore(STORE).count();
+                r.onsuccess = () => resolve(r.result);
+                r.onerror = () => reject(r.error);
+            } catch (error) { reject(error); }
         });
     }
 
@@ -238,20 +283,14 @@
     async function cacheCount(mode = 'persistent') {
         if (mode === 'session') { await loadSession(); return session.size; }
         if (idbDisabled) return Promise.resolve(mem.size);
-        return openDB().then(db => new Promise((resolve, reject) => {
-            const r = db.transaction(STORE, 'readonly').objectStore(STORE).count();
-            r.onsuccess = () => resolve(r.result);
-            r.onerror = () => reject(r.error);
-        })).catch(() => mem.size);
+        return openDB().then(idbCount).catch(() => mem.size);
     }
 
     // Whether real cross-session persistence (IndexedDB) is usable in this browser.
-    // Probes by actually opening the DB, so it detects hardened browsers that block
-    // schema creation (the open fails and flips idbDisabled). Used by the UI to grey
-    // out the "Keep across sessions" option where it can't work.
+    // Probes with a real write, so it detects browsers that block IndexedDB or
+    // refuse writes to it. Used by the UI to grey out "Keep across sessions".
     function cachePersistentAvailable() {
-        if (idbDisabled) return Promise.resolve(false);
-        return openDB().then(() => true).catch(() => false);
+        return openWritableDB().then(() => true).catch(() => false);
     }
 
     const g = (typeof self !== 'undefined') ? self

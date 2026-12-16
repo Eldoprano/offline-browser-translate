@@ -74,12 +74,33 @@ test('clearing succeeds when the browser blocks the disk cache (Mullvad)', async
   assert.equal(result.ok, true);
 });
 
+test('clearing succeeds when the browser opens the disk cache but refuses writes (Mullvad)', async () => {
+  const readOnlyError = Object.assign(new Error('A mutation operation was attempted on a database that did not allow mutations.'), { name: 'ReadOnlyError' });
+  const readOnlyDb = {
+    objectStoreNames: { contains: () => true },
+    transaction() {
+      return { objectStore: () => ({
+        put() { throw readOnlyError; }, delete() { throw readOnlyError; }, clear() { throw readOnlyError; },
+        count() { const r = {}; setTimeout(() => { r.result = 0; r.onsuccess(); }, 0); return r; }
+      }) };
+    }
+  };
+  const env = environment({ indexedDB: { open() {
+    const req = {};
+    setTimeout(() => { req.result = readOnlyDb; req.onsuccess(); }, 0);
+    return req;
+  } } });
+  assert.equal((await env.message({ type: 'CACHE_BACKEND' })).persistent, false);
+  const result = await env.message({ type: 'CLEAR_CACHE' });
+  assert.equal(result.ok, true, result.error);
+});
+
 test('cache deletion failures are reported rather than acknowledged as success', async () => {
   const failingDb = {
     objectStoreNames: { contains: () => true },
     transaction() {
       const tx = { error: new Error('Disk full'), objectStore: () => ({ clear() {} }) };
-      setTimeout(() => tx.onabort(), 0);
+      setTimeout(() => tx.onabort && tx.onabort(), 0);
       return tx;
     }
   };
