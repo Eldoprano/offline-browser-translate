@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
-const { Builder, By, until } = require('selenium-webdriver');
+const { Builder, By, Key, until } = require('selenium-webdriver');
 const firefox = require('selenium-webdriver/firefox');
 const { Command } = require('selenium-webdriver/lib/command');
 const { Zip } = require('selenium-webdriver/io/zip');
@@ -165,6 +165,9 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
       assert.equal(generates().length, before + 1);
       assert.match(JSON.stringify(generates().at(-1).body), /Good morning everyone/);
       await textIs('targetOutput', 'Hallo Welt');
+      await box.clear();
+      await box.sendKeys(' ', Key.BACK_SPACE);
+      await driver.wait(async () => (await (await element('targetOutput')).getText()).includes('Translation will appear here'), 5000);
       await (await element('liveMode')).click();
     });
 

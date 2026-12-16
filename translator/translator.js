@@ -499,8 +499,7 @@ function updateCharCount() {
     updateActionState();
 }
 
-function clearSource() {
-    els.sourceText.value = '';
+function resetOutput() {
     els.targetOutput.replaceChildren();
     const placeholder = document.createElement('span');
     placeholder.className = 'placeholder-text';
@@ -508,6 +507,12 @@ function clearSource() {
     els.targetOutput.appendChild(placeholder);
     els.copyBtn.hidden = true;
     els.translationInfo.textContent = '';
+    lastTranslatedKey = '';
+}
+
+function clearSource() {
+    els.sourceText.value = '';
+    resetOutput();
     updateCharCount();
     els.sourceText.focus();
 }
@@ -647,9 +652,12 @@ function initModelPicker() {
         if (!model) return;
         selectModel(model);
         currentSettings.selectedModel = id;
+        // The background reads the model from saved settings, so save before
+        // allowing a translation with it.
+        els.translateBtn.disabled = true;
+        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { selectedModel: id } });
         updateActionState();
         scheduleLiveTranslation();
-        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { selectedModel: id } });
     };
     modelPicker.onPinnedChange = async (pinned) => {
         currentSettings.pinnedModels = pinned;
@@ -815,7 +823,7 @@ function setupEventListeners() {
     els.sourceText.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
-            translateText();
+            if (!els.translateBtn.disabled) translateText();
         }
     });
 
@@ -824,6 +832,8 @@ function setupEventListeners() {
         updateCharCount();
         // A detected language belongs to the old text; show "Detect language" again.
         if (sourceLanguage === AUTO_SOURCE_CODE) els.sourceLangName.textContent = AUTO_SOURCE_LABEL;
+        // Live mode: empty input means an empty translation, like the input.
+        if (isLive() && !els.sourceText.value.trim() && !isTranslating) resetOutput();
         scheduleLiveTranslation();
     });
 
