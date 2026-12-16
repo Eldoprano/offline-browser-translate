@@ -106,7 +106,7 @@ To avoid re-translating the same text over and over (forum boilerplate, menus, u
   - **Don't cache** (default) — every segment is translated fresh.
   - **Until I close the browser** — source text and translations stay in browser memory (`storage.session`), including across background-worker restarts. They are cleared when the browser closes or the extension is reloaded. If session storage is unavailable, the cache lasts only as long as the background context. No translations are written to disk in this mode.
   - **Keep across sessions** — cache persists on disk (IndexedDB) until you clear it. Best for repeatedly visiting the same sites. Hardened browsers that block IndexedDB (e.g. Mullvad/Tor-based Firefox) disable this option automatically and fall back to the in-memory session cache.
-- **What's cached:** both the original source text (in the key) and its translated output, stored locally. Private tabs bypass the shared cache entirely.
+- **What's cached:** both the original source text (in the key) and its translated output, stored locally.
 - **How it's keyed:** by source text, provider, server URL, model, source and target language, request format, prompt template, structured-output mode, temperature, context size, reasoning effort, and glossary. Changing these settings requires a fresh translation. The server can change a model behind the same name; clear the cache after replacing model weights.
 - **De-duplication:** within a single page, identical strings are translated only once and the result is reused for every occurrence (this happens regardless of cache mode).
 - **Clearing:** use **Clear cache** to erase both session and persistent entries. Turning caching off stops reuse; it does not delete existing entries. An in-flight request cannot restore entries after a clear. Session storage is bounded to 2,000 entries and one million characters; persistent storage has a soft entry cap. Updates and browser startup remove legacy disk-backed session caches when session mode is selected.
@@ -158,7 +158,7 @@ Then run **`npm test`** after changes. No running LLM, GPU, API key, or paid ser
 Install Firefox 140+ locally too. Selenium downloads Mozilla's geckodriver on its first run; set `GECKODRIVER` to an existing driver path for an offline setup. Every test uses a disposable browser profile, never your normal Firefox or Mullvad profile.
 
 - `npm run test:unit` checks cache privacy and isolation, private-tab handling, prompt overrides, source-language requirements, timeout handling, host permissions, and server-specific model caching.
-- `npm run test:firefox` installs the real Firefox extension and checks the popup, translator, settings persistence, page translation/restoration, session caching, and private-request handling.
+- `npm run test:firefox` installs the real Firefox extension and checks the popup, translator, settings persistence, page translation/restoration, and session caching, including in private windows.
 - `npm run test:chromium` runs the complementary Chromium extension checks. `npm run test:browser` runs Firefox first, then Chromium.
 - `npm run test:ui` opens Playwright's interactive runner. Failed browser tests save screenshots and traces in `test-results/`; use `npx playwright show-report` to inspect the report.
 

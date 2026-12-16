@@ -333,9 +333,7 @@ async function translateText() {
             type: 'TRANSLATE',
             texts: textItems,
             targetLanguage: targetLanguage,
-            sourceLanguage: sourceLanguage,
-            // Extension pages may not have sender.tab, unlike content scripts.
-            privateContext: browserAPI.extension?.inIncognitoContext === true
+            sourceLanguage: sourceLanguage
         });
 
         if (!response) throw new Error('The extension did not respond. Try translating again.');

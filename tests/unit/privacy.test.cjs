@@ -75,13 +75,11 @@ test('cache deletion failures are reported rather than acknowledged as success',
   assert.match(result.error, /Disk denied/);
 });
 
-test('private tabs never read or write the shared translation cache', async () => {
-  const env = environment({ settings: { cacheMode: 'persistent', selectedModel: 'test', provider: 'ollama' } });
+test('private tabs use the cache like normal tabs (Mullvad is private everywhere)', async () => {
+  const env = environment({ settings: { cacheMode: 'session', selectedModel: 'test', provider: 'ollama' } });
   env.ctx.translate = async (_texts, _language, settings) => ({ translations: [], cacheActive: settings.cacheMode !== 'off' });
   const request = { type: 'TRANSLATE', texts: [{ id: 0, text: 'private' }], targetLanguage: 'de' };
-  assert.equal((await env.message(request, { tab: { incognito: true } })).cacheActive, false);
-  assert.equal((await env.message(request, { incognito: true })).cacheActive, false);
-  assert.equal((await env.message({ ...request, privateContext: true })).cacheActive, false);
+  assert.equal((await env.message(request, { tab: { incognito: true } })).cacheActive, true);
   assert.equal((await env.message(request, { tab: { incognito: false } })).cacheActive, true);
 });
 

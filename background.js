@@ -1597,10 +1597,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     // Pass sourceLanguage for TranslateGemma support
                     let settingsWithSource = {
                         ...settings,
-                        sourceLanguage: message.sourceLanguage || settings.sourceLanguage || 'auto',
-                        // Private browsing must never read or populate the shared cache.
-                        cacheMode: (sender.tab?.incognito || sender.incognito || message.privateContext === true)
-                            ? 'off' : settings.cacheMode
+                        sourceLanguage: message.sourceLanguage || settings.sourceLanguage || 'auto'
                     };
 
                     // Auto-detect model if none selected (e.g. fresh install, providers not ready at install time)

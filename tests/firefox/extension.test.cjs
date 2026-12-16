@@ -183,7 +183,7 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
       await driver.switchTo().window(extensionHandle);
     });
 
-    await check('session caching is reused only outside private windows', async () => {
+    await check('session caching is reused, in private windows too', async () => {
       await driver.get(url('options/options.html'));
       const isPrivate = await driver.executeScript('return browser.extension.inIncognitoContext');
       console.log(`[Firefox] Private-window context: ${isPrivate}`);
@@ -192,22 +192,11 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
       const first = await message(request);
       assert.equal(first.translations?.[0]?.text, 'Hallo Welt', first.error);
       const second = await message(request);
-      if (isPrivate) {
-        assert.equal(first.cacheActive, false);
-        assert.equal(second.cacheActive, false);
-        assert.equal((await message({ type: 'CACHE_COUNT' })).count, 0);
-      } else {
-        assert.equal(second.fromCache, 1, second.error);
-        assert.equal((await message({ type: 'CACHE_COUNT' })).count, 1);
-      }
+      assert.equal(second.fromCache, 1, second.error);
+      assert.equal((await message({ type: 'CACHE_COUNT' })).count, 1);
     });
 
-    await check('private requests bypass caching and Firefox manifest stays compatible', async () => {
-      const before = (await message({ type: 'CACHE_COUNT' })).count;
-      const response = await message({ type: 'TRANSLATE', texts: [{ id: 0, text: 'Private test' }],
-        targetLanguage: 'de', sourceLanguage: 'auto', privateContext: true });
-      assert.equal(response.cacheActive, false, response.error);
-      assert.equal((await message({ type: 'CACHE_COUNT' })).count, before);
+    await check('Firefox manifest stays compatible', async () => {
       assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
       assert.equal(manifest.background.service_worker, undefined);
     });
