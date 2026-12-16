@@ -32,7 +32,7 @@ One of these, running locally, with a translation model loaded (for example Tran
 
 ### Firefox and Mullvad Browser
 
-Needs Firefox 140 or newer. In Mullvad, allow the extension to run in private windows.
+Needs Firefox 128 or newer (Tor Browser 14 and later, Mullvad Browser 14 and later). In Mullvad, allow the extension to run in private windows.
 
 1. Go to `about:debugging#/runtime/this-firefox`
 2. Click **Load Temporary Add-on**

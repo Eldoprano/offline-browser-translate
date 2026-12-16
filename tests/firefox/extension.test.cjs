@@ -224,7 +224,7 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
     });
 
     await check('Firefox manifest stays compatible', async () => {
-      assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
+      assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '128.0');
       assert.equal(manifest.background.service_worker, undefined);
     });
   } finally {
