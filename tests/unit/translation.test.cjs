@@ -115,3 +115,20 @@ test('changing model server or context size invalidates a translation cache hit'
   await ctx.translate(items, 'de', { ...settings, numCtx: 4096 });
   assert.equal(calls, 3);
 });
+
+test('changing reasoning effort invalidates a translation cache hit', async () => {
+  const { ctx } = environment();
+  let calls = 0;
+  ctx.callProvider = async () => {
+    calls++;
+    return { content: '{"translations":[{"id":0,"text":"Hallo"}]}' };
+  };
+  const settings = { provider: 'ollama', ollamaUrl: 'http://localhost:11434', selectedModel: 'test',
+    sourceLanguage: 'auto', requestFormat: 'default', cacheMode: 'session', reasoningEffort: 'none' };
+  const items = [{ id: 0, text: 'Hello' }];
+  await ctx.translate(items, 'de', settings);
+  await ctx.translate(items, 'de', settings);
+  assert.equal(calls, 1);
+  await ctx.translate(items, 'de', { ...settings, reasoningEffort: 'high' });
+  assert.equal(calls, 2);
+});

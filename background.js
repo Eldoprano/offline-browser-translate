@@ -1182,6 +1182,7 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
     const promptSig = hashString([
         provider, normalizeServerUrl(provider === 'ollama' ? settings.ollamaUrl : settings.lmstudioUrl),
         format, wantJson ? 'json' : 'plain', String(settings.temperature), String(settings.numCtx || 0),
+        String(settings.reasoningEffort || ''),
         systemTemplate, userTemplate,
         await getGlossarySignature(settings, targetLanguage)
     ].join('\u0000'));
