@@ -1383,7 +1383,8 @@ function setupEventListeners() {
                 await refreshCacheCount();
                 showToast('Translation cache cleared');
             } catch (e) {
-                showToast('Failed to clear cache', 'error');
+                console.error('Clear cache failed:', e);
+                showToast(`Couldn't clear the cache: ${e.message}`, 'error');
             }
         });
     }
