@@ -1,6 +1,6 @@
 {
   "name": "offline-browser-translate",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "private": true,
   "scripts": {
     "test": "npm run test:unit && npm run test:browser",
