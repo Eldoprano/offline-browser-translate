@@ -153,6 +153,21 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
       assert.equal(await (await element('translateBtn')).isEnabled(), false);
     });
 
+    await check('translator live mode sends only the final text once', async () => {
+      await (await element('liveMode')).click();
+      const generates = () => requests.filter(r => r.url === '/api/generate');
+      const before = generates().length;
+      const box = await element('sourceText');
+      await box.sendKeys('Good morning');
+      await box.sendKeys(' everyone');
+      await driver.wait(async () => generates().length > before, 10000);
+      await driver.sleep(1500);
+      assert.equal(generates().length, before + 1);
+      assert.match(JSON.stringify(generates().at(-1).body), /Good morning everyone/);
+      await textIs('targetOutput', 'Hallo Welt');
+      await (await element('liveMode')).click();
+    });
+
     await check('empty system prompt survives settings save and reload', async () => {
       await message({ type: 'SAVE_SETTINGS', settings: { requestFormat: 'custom', customPrompts: {
         custom: { system: 'Remove this', user: 'Translate to {{targetLanguage}}: {{texts}}' }

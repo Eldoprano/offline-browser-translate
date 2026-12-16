@@ -741,6 +741,21 @@ body {
     font-family: monospace;
 }
 
+.live-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.live-toggle input {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
 /* Spinner */
 .spinner {
     display: inline-block;

@@ -52,6 +52,7 @@ const els = {
     // Status & Model
     statusIndicator: document.getElementById('statusIndicator'),
     statusText: document.getElementById('statusText'),
+    liveMode: document.getElementById('liveMode'),
     modelPickerEl: document.getElementById('modelPickerEl'),
     modelTrigger: document.getElementById('modelTrigger'),
     modelTriggerLabel: document.getElementById('modelTriggerLabel'),
@@ -238,6 +239,7 @@ function selectLanguage(type, code) {
         buildLanguageSelector('target');
     }
     updateActionState();
+    scheduleLiveTranslation();
 }
 
 function openDropdown(type) {
@@ -319,11 +321,38 @@ function swapLanguages() {
 
     buildLanguageSelector('source');
     buildLanguageSelector('target');
+    scheduleLiveTranslation();
 }
 
 // ============================================================================
 // Translation
 // ============================================================================
+
+// Live mode: translate 1 second after typing stops. One request runs at a time;
+// when it finishes, the latest text is sent if it changed meanwhile.
+const LIVE_DELAY_MS = 1000;
+let liveTimer = null;
+let lastTranslatedKey = '';
+
+function translationKey() {
+    return [els.sourceText.value.trim(), sourceLanguage, targetLanguage, selectedModel].join('\u0000');
+}
+
+function scheduleLiveTranslation() {
+    if (!els.liveMode.checked) return;
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => {
+        liveTimer = null;
+        runLiveTranslation();
+    }, LIVE_DELAY_MS);
+}
+
+function runLiveTranslation() {
+    // A running request picks up the newest text when it finishes (see translateText).
+    if (!els.liveMode.checked || isTranslating) return;
+    if (!els.sourceText.value.trim() || translationKey() === lastTranslatedKey) return;
+    translateText();
+}
 
 async function translateText() {
     const rawText = els.sourceText.value;
@@ -337,6 +366,7 @@ async function translateText() {
 
     isTranslating = true;
     setTranslatingUI(true);
+    lastTranslatedKey = translationKey();
 
     let requestSource = sourceLanguage;
     if (sourceLanguage === AUTO_SOURCE_CODE && requiresSourceLanguage(currentSettings, selectedModel)) {
@@ -389,6 +419,8 @@ async function translateText() {
     } finally {
         isTranslating = false;
         setTranslatingUI(false);
+        // Live mode: if the text changed while this ran and no timer is waiting, send it now.
+        if (!liveTimer) runLiveTranslation();
     }
 }
 
@@ -608,6 +640,7 @@ function initModelPicker() {
         selectModel(model);
         currentSettings.selectedModel = id;
         updateActionState();
+        scheduleLiveTranslation();
         await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { selectedModel: id } });
     };
     modelPicker.onPinnedChange = async (pinned) => {
@@ -783,6 +816,13 @@ function setupEventListeners() {
         updateCharCount();
         // A detected language belongs to the old text; show "Detect language" again.
         if (sourceLanguage === AUTO_SOURCE_CODE) els.sourceLangName.textContent = AUTO_SOURCE_LABEL;
+        scheduleLiveTranslation();
+    });
+
+    els.liveMode.addEventListener('change', async () => {
+        currentSettings.translatorLiveMode = els.liveMode.checked;
+        scheduleLiveTranslation();
+        await browserAPI.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings: { translatorLiveMode: els.liveMode.checked } });
     });
 
     // Clear
@@ -824,6 +864,8 @@ async function init() {
     // Build language selectors
     buildLanguageSelector('source');
     buildLanguageSelector('target');
+
+    els.liveMode.checked = !!currentSettings.translatorLiveMode;
 
     // Setup events
     setupEventListeners();
