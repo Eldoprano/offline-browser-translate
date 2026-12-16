@@ -1,0 +1,219 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const http = require('node:http');
+const { Builder, By, until } = require('selenium-webdriver');
+const firefox = require('selenium-webdriver/firefox');
+const { Command } = require('selenium-webdriver/lib/command');
+const { Zip } = require('selenium-webdriver/io/zip');
+
+// Uses a real Firefox-family binary and a fresh WebDriver profile. Does not
+// attach to, change preferences in, or close the user's normal browser profile.
+// FIREFOX_BINARY also accepts Mullvad's actual browser binary (not its launcher).
+test('Firefox-family extension', { timeout: 150000 }, async t => {
+  const started = Date.now();
+  const root = path.resolve(__dirname, '../..');
+  const artifacts = path.join(root, 'test-results-firefox');
+  await fs.mkdir(artifacts, { recursive: true });
+  const extensionPath = await fs.mkdtemp(path.join(artifacts, 'extension-'));
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push({ url: req.url, body: body ? JSON.parse(body) : null });
+    if (req.url === '/article') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<!doctype html><html lang="en"><body><p id="article">Hello world</p><p id="repeat">Hello world</p><p translate="no" id="keep">Keep this wording</p><textarea>Private draft</textarea><div contenteditable="true">Unsent message</div></body></html>');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') res.end(JSON.stringify({ models: [{ name: 'firefox-test' }] }));
+    else if (req.url === '/api/show') res.end('{}');
+    else if (req.url === '/api/generate') res.end(JSON.stringify({
+      response: '{"translations":[{"id":0,"text":"Hallo Welt"}]}', done_reason: 'stop'
+    }));
+    else { res.statusCode = 404; res.end('{}'); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  for (const file of ['background.js', 'cache.js', 'content.js', 'languages.js', 'popup', 'options', 'translator', 'icons']) {
+    await fs.cp(path.join(root, file), path.join(extensionPath, file), { recursive: true });
+  }
+  await fs.copyFile(path.join(__dirname, 'harness.html'), path.join(extensionPath, 'test-harness.html'));
+  await fs.copyFile(path.join(__dirname, 'harness.js'), path.join(extensionPath, 'test-harness.js'));
+  const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
+  delete manifest.background.service_worker;
+  await fs.writeFile(path.join(extensionPath, 'manifest.json'), JSON.stringify(manifest));
+  const uuid = '94ab5cd4-d267-4008-9bf4-b2ac56e547ce';
+  const options = new firefox.Options().addArguments('-headless')
+    .setPreference('extensions.webextensions.uuids', JSON.stringify({ [manifest.browser_specific_settings.gecko.id]: uuid }));
+  if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
+  // Exercise restrictive preferences; Firefox may exempt extension origins.
+  // Injected unit tests separately guarantee coverage of actual storage denial.
+  if (process.env.FIREFOX_BLOCK_STORAGE === '1') {
+    options.setPreference('dom.storage.enabled', false);
+    options.setPreference('dom.indexedDB.enabled', false);
+  }
+  let builder = new Builder().forBrowser('firefox').setFirefoxOptions(options);
+  if (process.env.GECKODRIVER) {
+    builder = builder.setFirefoxService(new firefox.ServiceBuilder(process.env.GECKODRIVER));
+  }
+  let driver;
+  let completed = 0;
+  const checkpoint = path.join(artifacts, `results-${Date.now()}.jsonl`);
+  const check = async (name, fn) => t.test(name, { timeout: 20000 }, async () => {
+    console.log(`[Firefox ${++completed}/6] ${name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+    try {
+      await fn();
+      await fs.appendFile(checkpoint, JSON.stringify({ name, passed: true }) + '\n');
+    } catch (error) {
+      await fs.appendFile(checkpoint, JSON.stringify({ name, passed: false, error: error.message }) + '\n');
+      if (driver) {
+        try { await fs.writeFile(path.join(artifacts, `failure-${completed}.png`), await driver.takeScreenshot(), 'base64'); } catch (_) {}
+      }
+      throw error;
+    }
+  });
+  try {
+    console.log('[Firefox] Starting an isolated browser and installing the extension…');
+    driver = await builder.build();
+    await driver.manage().setTimeouts({ pageLoad: 15000, script: 15000, implicit: 0 });
+    const capabilities = await driver.getCapabilities();
+    console.log(`[Firefox] Browser version ${capabilities.get('browserVersion')}; binary ${process.env.FIREFOX_BINARY || 'system Firefox'}`);
+    await fs.appendFile(checkpoint, JSON.stringify({ browserVersion: capabilities.get('browserVersion'),
+      binary: process.env.FIREFOX_BINARY || 'system Firefox', restrictedStorage: process.env.FIREFOX_BLOCK_STORAGE === '1' }) + '\n');
+    // Equivalent to the user's "Allow in private windows" choice, scoped to
+    // this temporary add-on. Required by always-private Mullvad profiles.
+    const zip = new Zip();
+    await zip.addDir(extensionPath);
+    // Keep the archive until browser shutdown: Firefox lazily reads content
+    // scripts, including after the private-browsing permission reload.
+    const addonPath = path.join(extensionPath, 'test-addon.xpi');
+    await fs.writeFile(addonPath, await zip.toBuffer('DEFLATE'));
+    await driver.execute(new Command('install addon')
+      .setParameter('path', addonPath)
+      .setParameter('temporary', true).setParameter('allowPrivateBrowsing', true));
+    const url = file => `moz-extension://${uuid}/${file}`;
+    const message = msg => driver.executeAsyncScript(function (request, done) {
+      browser.runtime.sendMessage(request).then(done, error => done({ error: error.message }));
+    }, msg);
+    const element = id => driver.findElement(By.id(id));
+    const textIs = async (id, value) => driver.wait(until.elementTextIs(await element(id), value), 8000);
+    const harness = async request => {
+      await driver.executeScript('document.getElementById("request").value = arguments[0]; document.getElementById("result").textContent = "";', JSON.stringify(request));
+      await (await element('run')).click();
+      await driver.wait(async () => (await element('result')).getText().then(Boolean), 10000);
+      const response = JSON.parse(await (await element('result')).getText());
+      assert.ok(!response.error, response.error);
+      return response;
+    };
+    await driver.get(url('options/options.html'));
+    const saved = await message({ type: 'SAVE_SETTINGS', settings: {
+      provider: 'ollama', ollamaUrl: origin, selectedModel: 'firefox-test', targetLanguage: 'de',
+      sourceLanguage: 'auto', cacheMode: 'off'
+    } });
+    assert.ok(saved.settings, saved.error);
+
+    await check('popup connects and exposes keyboard-accessible settings', async () => {
+      await driver.get(url('popup/popup.html'));
+      await textIs('modelTriggerLabel', 'firefox-test');
+      await textIs('providerStatusText', 'Connected to Ollama');
+      assert.equal(await (await element('translateBtn')).isEnabled(), true);
+      await (await element('toggleAdvanced')).click();
+      assert.equal(await (await element('toggleAdvanced')).getAttribute('aria-expanded'), 'true');
+      // Firefox may exempt extension origins from global storage restrictions.
+      // Backend denial itself is separately covered by injected unit tests.
+    });
+
+    await check('translator works and theme toggles repeatedly', async () => {
+      await driver.get(url('translator/translator.html'));
+      await textIs('modelName', 'firefox-test');
+      await textIs('sourceLangName', 'Unspecified');
+      await (await element('sourceText')).sendKeys('Hello world');
+      await (await element('translateBtn')).click();
+      await textIs('targetOutput', 'Hallo Welt');
+      const theme = await driver.findElement(By.css('html')).getAttribute('data-theme');
+      await (await element('themeToggle')).click();
+      assert.notEqual(await driver.findElement(By.css('html')).getAttribute('data-theme'), theme);
+      await (await element('themeToggle')).click();
+      assert.equal(await driver.findElement(By.css('html')).getAttribute('data-theme'), theme);
+      await (await element('clearBtn')).click();
+      assert.equal(await (await element('translateBtn')).isEnabled(), false);
+    });
+
+    await check('empty system prompt survives settings save and reload', async () => {
+      await message({ type: 'SAVE_SETTINGS', settings: { requestFormat: 'custom', customPrompts: {
+        custom: { system: 'Remove this', user: 'Translate to {{targetLanguage}}: {{texts}}' }
+      } } });
+      await driver.get(url('options/options.html'));
+      await driver.wait(async () => (await element('systemPrompt')).getAttribute('value').then(v => v === 'Remove this'), 8000);
+      await (await element('systemPrompt')).clear();
+      await (await element('saveSettings')).click();
+      await driver.wait(async () => (await message({ type: 'GET_SETTINGS' })).settings.customPrompts.custom.system === '', 8000);
+      await driver.navigate().refresh();
+      await textIs('requestFormatTriggerLabel', 'Custom');
+      assert.equal(await (await element('systemPrompt')).getAttribute('value'), '');
+      await message({ type: 'SAVE_SETTINGS', settings: { requestFormat: 'default' } });
+    });
+
+    await check('page translation excludes editable text and restores the original', async () => {
+      await driver.get(url('test-harness.html'));
+      const extensionHandle = await driver.getWindowHandle();
+      const result = await harness({ action: 'translatePage', url: `${origin}/article` });
+      assert.ok(result.id, result.error);
+      const articleHandle = (await driver.getAllWindowHandles()).at(-1);
+      await driver.switchTo().window(articleHandle);
+      await driver.wait(until.elementLocated(By.id('article')), 8000);
+      await textIs('article', 'Hallo Welt');
+      await textIs('repeat', 'Hallo Welt');
+      await textIs('keep', 'Keep this wording');
+      const prompts = requests.filter(r => r.url === '/api/generate').map(r => r.body.prompt).join('\n');
+      assert.ok(!prompts.includes('Private draft') && !prompts.includes('Unsent message'));
+      await driver.switchTo().window(extensionHandle);
+      await harness({ action: 'restore', id: result.id });
+      await driver.switchTo().window(articleHandle);
+      await textIs('article', 'Hello world');
+      await driver.close();
+      await driver.switchTo().window(extensionHandle);
+    });
+
+    await check('session caching is reused only outside private windows', async () => {
+      await driver.get(url('options/options.html'));
+      const isPrivate = await driver.executeScript('return browser.extension.inIncognitoContext');
+      console.log(`[Firefox] Private-window context: ${isPrivate}`);
+      await message({ type: 'SAVE_SETTINGS', settings: { cacheMode: 'session', requestFormat: 'default' } });
+      const request = { type: 'TRANSLATE', texts: [{ id: 0, text: 'Session test' }], targetLanguage: 'de', sourceLanguage: 'auto' };
+      const first = await message(request);
+      assert.equal(first.translations?.[0]?.text, 'Hallo Welt', first.error);
+      const second = await message(request);
+      if (isPrivate) {
+        assert.equal(first.cacheActive, false);
+        assert.equal(second.cacheActive, false);
+        assert.equal((await message({ type: 'CACHE_COUNT' })).count, 0);
+      } else {
+        assert.equal(second.fromCache, 1, second.error);
+        assert.equal((await message({ type: 'CACHE_COUNT' })).count, 1);
+      }
+    });
+
+    await check('private requests bypass caching and Firefox manifest stays compatible', async () => {
+      const before = (await message({ type: 'CACHE_COUNT' })).count;
+      const response = await message({ type: 'TRANSLATE', texts: [{ id: 0, text: 'Private test' }],
+        targetLanguage: 'de', sourceLanguage: 'auto', privateContext: true });
+      assert.equal(response.cacheActive, false, response.error);
+      assert.equal((await message({ type: 'CACHE_COUNT' })).count, before);
+      assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
+      assert.equal(manifest.background.service_worker, undefined);
+    });
+  } finally {
+    try {
+      if (driver) await driver.quit();
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+      // Keep failure screenshots and per-check results, remove only our generated
+      // source copy. WebDriver owns and disposes of its temporary browser profile.
+      await fs.rm(extensionPath, { recursive: true, force: true });
+    }
+  }
+});

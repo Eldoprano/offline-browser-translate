@@ -1,0 +1,59 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:unit && npm run test:chromium
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: chromium-test-results
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '140.0'
+            restricted-storage: '0'
+          - version: '140.0'
+            restricted-storage: '1'
+          - version: latest-esr
+            restricted-storage: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: browser-actions/setup-firefox@v1
+        id: firefox
+        with:
+          firefox-version: ${{ matrix.version }}
+      - run: npm ci
+      - run: npm run test:firefox
+        env:
+          FIREFOX_BINARY: ${{ steps.firefox.outputs.firefox-path }}
+          FIREFOX_BLOCK_STORAGE: ${{ matrix.restricted-storage }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: firefox-${{ matrix.version }}-storage-${{ matrix.restricted-storage }}
+          path: test-results-firefox/
+          retention-days: 7

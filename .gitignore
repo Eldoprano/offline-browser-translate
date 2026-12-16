@@ -1,2 +1,7 @@
-# Build artifacts (extension packages uploaded to Firefox)
+# Build artifacts (extension packages uploaded to the Firefox / Chrome stores)
 *.zip
+dist/
+node_modules/
+test-results/
+test-results-firefox/
+playwright-report/
