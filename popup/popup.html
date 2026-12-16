@@ -26,9 +26,10 @@
         </svg>
       </button>
       <h1><img src="../icons/icon48.png" alt="" width="24" height="24" class="header-logo">Local Translator</h1>
-      <p class="subtitle">Privacy-first translation with local LLMs</p>
-      <div class="status-dot-wrapper" id="providerStatus" title="Checking...">
-        <span class="status-dot"></span>
+      <p class="subtitle">Your languages. Your model.</p>
+      <div class="status-dot-wrapper" id="providerStatus" title="Checking..." role="status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="providerStatusText">Connecting to your model server…</span>
       </div>
     </header>
 
@@ -47,12 +48,12 @@
           <div id="modelMenu" class="lang-picker-menu" hidden>
             <div class="lang-picker-search-wrap">
               <input type="text" id="modelSearch" class="lang-picker-search" placeholder="Search models…"
-                autocomplete="off" spellcheck="false" />
+                autocomplete="off" spellcheck="false" aria-label="Search models" />
             </div>
             <ul id="modelList" class="lang-picker-list" role="listbox" tabindex="-1"></ul>
           </div>
         </div>
-        <button id="refreshModels" class="icon-btn" title="Refresh models">↻</button>
+        <button id="refreshModels" class="icon-btn" title="Refresh models" aria-label="Refresh models">↻</button>
       </div>
 
       <div class="form-group">
@@ -69,7 +70,7 @@
           <div id="langMenu" class="lang-picker-menu" hidden>
             <div class="lang-picker-search-wrap">
               <input type="text" id="langSearch" class="lang-picker-search" placeholder="Search languages…"
-                autocomplete="off" spellcheck="false" />
+                autocomplete="off" spellcheck="false" aria-label="Search languages" />
             </div>
             <ul id="langList" class="lang-picker-list" role="listbox" tabindex="-1"></ul>
           </div>
@@ -78,7 +79,7 @@
 
       <!-- Source language (only for TranslateGemma) -->
       <div class="form-group source-lang-group" id="sourceLangGroup" hidden>
-        <label>Source language: <span id="detectedLang" class="detected-lang">detecting...</span></label>
+        <label for="sourceLangOverride">Source language: <span id="detectedLang" class="detected-lang">detecting...</span></label>
         <select id="sourceLangOverride" class="small-select">
           <option value="auto">Use detected</option>
           <!-- Populated dynamically -->
@@ -87,10 +88,10 @@
 
       <div class="button-group">
         <button id="translateBtn" class="primary-btn" disabled>
-          <span class="btn-text">Translate Page</span>
+          <span class="btn-text">Translate page</span>
           <span class="btn-loading" hidden>Translating...</span>
         </button>
-        <button id="cancelBtn" class="cancel-btn" hidden title="Cancel translation">
+        <button id="cancelBtn" class="cancel-btn" hidden title="Cancel translation" aria-label="Cancel translation">
           ✕
         </button>
         <button id="restoreBtn" class="secondary-btn" title="Toggle original/translated">
@@ -100,7 +101,7 @@
     </section>
 
     <section class="settings-toggle">
-      <button id="toggleAdvanced" class="toggle-btn">
+      <button id="toggleAdvanced" class="toggle-btn" aria-expanded="false" aria-controls="advancedSection">
         <span>Quick settings</span>
         <span class="toggle-arrow">▼</span>
       </button>
@@ -158,6 +159,7 @@
           <option value="session">Until I close the browser</option>
           <option value="persistent">Keep across sessions</option>
         </select>
+        <p class="floating-btn-hint">Caching saves source text and translations. Off by default; private tabs never use it.</p>
         <p class="floating-btn-hint" id="cacheBackendWarning" hidden>⚠️ This browser doesn't support keeping the cache
           across sessions.</p>
         <button id="clearCache" class="text-btn" title="Delete all cached translations">Clear cache (<span
@@ -172,16 +174,16 @@
     </section>
 
     <!-- Toast Notification -->
-    <div id="toast" class="toast">
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true">
       <span class="toast-icon">✅</span>
       <span class="toast-message">Settings saved!</span>
     </div>
 
     <footer>
-      <button id="openTranslator" class="secondary-btn" style="width:100%; margin-bottom:8px;">
-        📝 Open Translator
+      <button id="openTranslator" class="secondary-btn translator-shortcut">
+        Translate pasted text
       </button>
-      <p>All translations stay on your device</p>
+      <p id="privacyNote">Text is sent to your configured model server</p>
     </footer>
   </div>
 
@@ -196,6 +198,53 @@
       <circle cx="10" cy="10" r="1.3" />
     </svg>
   </div>
+
+  <!--
+    Setup-guidance banners. These live here rather than as strings in popup.js
+    so showSetupBanner() can clone a node instead of assigning innerHTML, which
+    AMO's linter flags. One <template> per banner type; the id suffix is the
+    type string passed to showSetupBanner().
+  -->
+  <template id="banner-no-provider">
+    <div class="banner-title">No LLM provider detected</div>
+    <div>To use this extension, you need a local LLM server running:</div>
+    <ol class="banner-steps">
+      <li>Install <a href="https://ollama.com" target="_blank">Ollama</a> or <a href="https://lmstudio.ai" target="_blank">LMStudio</a></li>
+      <li>Load a translation model (e.g. <code>ollama pull translategemma</code>)</li>
+      <li>Click the refresh button above</li>
+    </ol>
+    <div class="banner-note">llama.cpp, vLLM and other OpenAI-compatible servers also work. Put their base URL in the LMStudio URL field.</div>
+  </template>
+
+  <template id="banner-no-models">
+    <div class="banner-title">No translation models found</div>
+    <div>Your LLM provider is connected, but you have not downloaded a translation model yet.</div>
+    <div class="banner-row">Recommended model:</div>
+    <div class="banner-command"><code>ollama pull translategemma</code></div>
+    <div class="banner-note">Or download a model in LMStudio (search for "translate"). Click the refresh button above when done.</div>
+  </template>
+
+  <template id="banner-cors-blocked-ollama">
+    <div class="banner-title">Ollama is blocking the extension</div>
+    <div>Ollama is running, but it is not allowing requests from browser extensions (CORS policy).</div>
+    <div class="banner-row">Fix: start Ollama with the environment variable <code>OLLAMA_ORIGINS=*</code> (e.g. add <code>Environment="OLLAMA_ORIGINS=*"</code> to its systemd unit, or set it in the app's environment).</div>
+    <div class="banner-note"><a href="https://github.com/Eldoprano/offline-browser-translate/blob/main/docs/ollama-cors-setup.md" target="_blank">More detailed instructions here</a>. Click the refresh button above when done.</div>
+  </template>
+
+  <template id="banner-cors-blocked-lmstudio">
+    <div class="banner-title">LM Studio is blocking the extension</div>
+    <div>LM Studio server is running, but Cross-Origin Resource Sharing (CORS) is disabled.</div>
+    <div class="banner-row">
+      To enable CORS:
+      <ol class="banner-steps">
+        <li>Open <b>LM Studio</b></li>
+        <li>Go to the <b>Developer</b> tab (server icon on the left sidebar)</li>
+        <li>Under <b>Server Settings</b>, activate <b>"Enable CORS"</b></li>
+        <li>Restart the server</li>
+      </ol>
+    </div>
+    <div class="banner-note">Click the refresh button above when done.</div>
+  </template>
 
   <script src="../languages.js"></script>
   <script src="popup.js"></script>

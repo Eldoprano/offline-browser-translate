@@ -96,8 +96,12 @@ function getSystemTheme() {
 }
 
 function getCurrentTheme() {
-    const stored = localStorage.getItem('translator-theme');
-    if (stored) return stored;
+    const applied = document.documentElement.getAttribute('data-theme');
+    if (applied === 'light' || applied === 'dark') return applied;
+    try {
+        const stored = localStorage.getItem('translator-theme');
+        if (stored === 'light' || stored === 'dark') return stored;
+    } catch (_) { /* Privacy browsers may disable DOM storage. */ }
     return getSystemTheme();
 }
 
@@ -110,7 +114,7 @@ function applyTheme(theme) {
 function toggleTheme() {
     const current = getCurrentTheme();
     const next = current === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('translator-theme', next);
+    try { localStorage.setItem('translator-theme', next); } catch (_) { /* Keep the theme for this page only. */ }
     applyTheme(next);
 }
 
@@ -118,12 +122,9 @@ function toggleTheme() {
 // Language Selector
 // ============================================================================
 
-// 'auto' is a source-only pseudo-language: most prompt formats never read
-// {{sourceLang}}, so forcing a real pick there is meaningless. background.js
-// already treats sourceLanguage:'auto' as "unspecified, default to English if
-// the active format needs it" (see translate() in background.js).
+// Unspecified is valid unless the effective prompt needs a source language.
 const AUTO_SOURCE_CODE = 'auto';
-const AUTO_SOURCE_LABEL = 'Auto-detect';
+const AUTO_SOURCE_LABEL = 'Unspecified';
 
 function langDisplayName(code) {
     return code === AUTO_SOURCE_CODE ? AUTO_SOURCE_LABEL : (LANGUAGES[code] || code);
@@ -148,10 +149,11 @@ function buildLanguageSelector(type) {
         autoChip.addEventListener('click', () => selectLanguage(type, AUTO_SOURCE_CODE));
         pinnedContainer.appendChild(autoChip);
 
-        const autoItem = document.createElement('div');
+        const autoItem = document.createElement('button');
+        autoItem.type = 'button';
         autoItem.className = 'lang-item' + (currentLang === AUTO_SOURCE_CODE ? ' active' : '');
         autoItem.dataset.code = AUTO_SOURCE_CODE;
-        autoItem.dataset.name = 'auto-detect';
+        autoItem.dataset.name = 'unspecified auto';
         const autoCodeSpan = document.createElement('span');
         autoCodeSpan.className = 'lang-code';
         autoCodeSpan.textContent = '—';
@@ -181,7 +183,8 @@ function buildLanguageSelector(type) {
     const sorted = Object.entries(LANGUAGES).sort((a, b) => a[1].localeCompare(b[1]));
 
     for (const [code, name] of sorted) {
-        const item = document.createElement('div');
+        const item = document.createElement('button');
+        item.type = 'button';
         item.className = 'lang-item' + (code === currentLang ? ' active' : '');
         item.dataset.code = code;
         item.dataset.name = name.toLowerCase();
@@ -214,6 +217,7 @@ function selectLanguage(type, code) {
         closeDropdown('target');
         buildLanguageSelector('target');
     }
+    updateActionState();
 }
 
 function openDropdown(type) {
@@ -224,6 +228,7 @@ function openDropdown(type) {
     closeDropdown(type === 'source' ? 'target' : 'source');
 
     selector.classList.add('open');
+    (type === 'source' ? els.sourceLangBtn : els.targetLangBtn).setAttribute('aria-expanded', 'true');
     search.value = '';
     filterLanguages(type, '');
 
@@ -234,6 +239,7 @@ function openDropdown(type) {
 function closeDropdown(type) {
     const selector = type === 'source' ? els.sourceLangSelector : els.targetLangSelector;
     selector.classList.remove('open');
+    (type === 'source' ? els.sourceLangBtn : els.targetLangBtn).setAttribute('aria-expanded', 'false');
 }
 
 function toggleDropdown(type) {
@@ -308,6 +314,10 @@ async function translateText() {
         showTranslationError('No model available. Start Ollama or LMStudio and reload.');
         return;
     }
+    if (requiresSourceLanguage(currentSettings, selectedModel) && sourceLanguage === AUTO_SOURCE_CODE) {
+        openDropdown('source');
+        return;
+    }
 
     isTranslating = true;
     setTranslatingUI(true);
@@ -323,14 +333,18 @@ async function translateText() {
             type: 'TRANSLATE',
             texts: textItems,
             targetLanguage: targetLanguage,
-            sourceLanguage: sourceLanguage
+            sourceLanguage: sourceLanguage,
+            // Extension pages may not have sender.tab, unlike content scripts.
+            privateContext: browserAPI.extension?.inIncognitoContext === true
         });
 
+        if (!response) throw new Error('The extension did not respond. Try translating again.');
         if (response.error) {
             throw new Error(response.error);
         }
 
         const translations = response.translations || [];
+        if (translations[0]?.error) throw new Error(translations[0].error);
         if (translations.length > 0 && translations[0].text) {
             const trimmedTranslation = (translations[0].text || '').trim();
             
@@ -359,9 +373,25 @@ async function translateText() {
 }
 
 function setTranslatingUI(translating) {
-    els.translateBtn.disabled = translating;
+    updateActionState();
     els.translateBtn.querySelector('.btn-text').hidden = translating;
     els.translateBtn.querySelector('.btn-loading').hidden = !translating;
+    els.targetOutput.setAttribute('aria-busy', String(translating));
+    els.sourceText.readOnly = translating;
+    els.clearBtn.disabled = translating;
+    els.sourceLangBtn.disabled = translating;
+    els.targetLangBtn.disabled = translating;
+    els.copyBtn.disabled = translating;
+    closeDropdown('source');
+    closeDropdown('target');
+    els.translationInfo.textContent = translating ? 'Your model is translating…' : els.translationInfo.textContent;
+}
+
+function updateActionState() {
+    const needsSource = requiresSourceLanguage(currentSettings, selectedModel) && sourceLanguage === AUTO_SOURCE_CODE;
+    document.getElementById('sourceHint').hidden = !needsSource;
+    els.translateBtn.disabled = isTranslating || !selectedModel || !els.sourceText.value.trim() || needsSource;
+    els.swapBtn.disabled = isTranslating || sourceLanguage === AUTO_SOURCE_CODE;
 }
 
 function showTranslation(text) {
@@ -408,10 +438,18 @@ function updateCharCount() {
     const len = els.sourceText.value.length;
     els.charCount.textContent = `${len} character${len !== 1 ? 's' : ''}`;
     els.clearBtn.hidden = len === 0;
+    updateActionState();
 }
 
 function clearSource() {
     els.sourceText.value = '';
+    els.targetOutput.replaceChildren();
+    const placeholder = document.createElement('span');
+    placeholder.className = 'placeholder-text';
+    placeholder.textContent = 'Translation will appear here…';
+    els.targetOutput.appendChild(placeholder);
+    els.copyBtn.hidden = true;
+    els.translationInfo.textContent = '';
     updateCharCount();
     els.sourceText.focus();
 }
@@ -515,6 +553,7 @@ async function loadModels() {
 
     try {
         const response = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS' });
+        if (response.error) throw new Error(response.error);
         const models = response.models || [];
 
         if (models.length === 0) {
@@ -546,13 +585,16 @@ async function loadModels() {
             currentSettings.selectedModel = chosen.id;
             await browserAPI.runtime.sendMessage({
                 type: 'SAVE_SETTINGS',
-                settings: currentSettings
+                settings: { selectedModel: chosen.id }
             });
+            document.getElementById('privacyNote').textContent = translationPrivacyLabel(currentSettings, chosen.provider);
         }
     } catch (e) {
         console.error('Failed to load models:', e);
         els.modelName.textContent = 'Error';
         els.modelBadge.title = 'Failed to load models';
+    } finally {
+        updateActionState();
     }
 }
 
@@ -603,6 +645,23 @@ function showToast(message, type = 'success') {
 // ============================================================================
 
 function setupEventListeners() {
+    document.getElementById('openSettings').addEventListener('click', () => browserAPI.runtime.openOptionsPage());
+    for (const type of ['source', 'target']) {
+        const dropdown = type === 'source' ? els.sourceLangDropdown : els.targetLangDropdown;
+        const trigger = type === 'source' ? els.sourceLangBtn : els.targetLangBtn;
+        dropdown.addEventListener('keydown', e => {
+            if (e.key === 'Escape') {
+                closeDropdown(type);
+                trigger.focus();
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const buttons = [...dropdown.querySelectorAll('button:not(.hidden)')];
+                const index = buttons.indexOf(document.activeElement);
+                const next = e.key === 'ArrowDown' ? index + 1 : index - 1;
+                buttons[(next + buttons.length) % buttons.length]?.focus();
+            }
+        });
+    }
     // Theme toggle
     els.themeToggle.addEventListener('click', toggleTheme);
 
@@ -669,6 +728,7 @@ async function init() {
 
     // Load settings to get user preferences
     await loadSettings();
+    document.getElementById('privacyNote').textContent = translationPrivacyLabel(currentSettings);
 
     // Set initial languages from settings, fallback to defaults
     if (currentSettings.sourceLanguage && currentSettings.sourceLanguage !== 'auto' && LANGUAGES[currentSettings.sourceLanguage]) {
@@ -695,8 +755,7 @@ async function init() {
     setupEventListeners();
 
     // Check provider status & load models
-    await checkStatus();
-    await loadModels();
+    await Promise.all([checkStatus(), loadModels()]);
 
     // Update char count
     updateCharCount();

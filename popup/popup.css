@@ -28,8 +28,8 @@
   --bg-tertiary: var(--bg1);
   --bg-elevated: var(--bg2);
   --text-primary: var(--fg);
-  --text-secondary: var(--grey1);
-  --text-muted: var(--grey0);
+  --text-secondary: var(--grey2);
+  --text-muted: var(--grey2);
   --accent: var(--green);
   --accent-hover: var(--aqua);
   --accent-glow: rgba(167, 192, 128, 0.25);
@@ -50,14 +50,14 @@ body {
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   background: var(--bg-primary);
   color: var(--text-primary);
-  width: 320px;        /* overridden by JS when user resizes */
+  width: 360px;        /* overridden by JS when user resizes */
   min-width: 260px;
   min-height: 300px;
   overflow-y: auto;    /* allows height resize without cutting content */
 }
 
 .container {
-  padding: 16px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -66,7 +66,7 @@ body {
 /* Header */
 header {
   position: relative;
-  text-align: center;
+  text-align: left;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--bg-tertiary);
 }
@@ -74,12 +74,13 @@ header {
 header h1 {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 600;
   margin-bottom: 4px;
-  color: var(--green);
+  color: var(--text-primary);
+  padding-right: 30px;
 }
 
 .header-logo {
@@ -91,14 +92,17 @@ header h1 {
 .subtitle {
   font-size: 12px;
   color: var(--text-secondary);
+  margin: 6px 0 16px;
 }
 
 /* Status Dot (positioned in header) */
 .status-dot-wrapper {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  cursor: help;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 /* Header icon buttons (settings shortcut, mirrors the status dot on the other side) */
@@ -108,8 +112,8 @@ header h1 {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: none;
   border-radius: 6px;
@@ -125,7 +129,7 @@ header h1 {
 }
 
 .header-icon-btn--left {
-  left: 4px;
+  right: 0;
 }
 
 .status-dot {
@@ -133,6 +137,7 @@ header h1 {
   height: 10px;
   border-radius: 50%;
   display: block;
+  flex-shrink: 0;
   background: var(--warning);
   animation: pulse 1.5s infinite;
 }
@@ -319,8 +324,6 @@ input[type="checkbox"] {
 
 .primary-btn:hover:not(:disabled) {
   background: var(--aqua);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--accent-glow);
 }
 
 .primary-btn:disabled {
@@ -459,8 +462,26 @@ footer p {
   gap: 4px;
 }
 
-footer p::before {
-  content: '🔒';
+.translator-shortcut {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+footer p {
+  line-height: 1.5;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Main Controls Layout */
@@ -929,4 +950,60 @@ textarea.highlight-vars {
   background: var(--accent);
   border-radius: 999px;
   vertical-align: middle;
+}
+/* First-run setup guidance banner. Markup lives in the <template> elements at
+   the bottom of popup.html; showSetupBanner() clones one in. */
+#setup-banner {
+  background: var(--bg3);
+  border: 1px solid var(--yellow);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+
+#setup-banner .banner-title {
+  font-weight: bold;
+  margin-bottom: 4px;
+  color: var(--yellow);
+}
+
+#setup-banner .banner-row {
+  margin-top: 6px;
+}
+
+#setup-banner .banner-note {
+  margin-top: 6px;
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+#setup-banner .banner-steps {
+  margin: 6px 0 2px;
+  padding-left: 18px;
+}
+
+#setup-banner .banner-command {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--bg1);
+  font-family: monospace;
+}
+
+#setup-banner code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg1);
+}
+
+#setup-banner .banner-command code {
+  padding: 0;
+  background: none;
+}
+
+#setup-banner a {
+  color: var(--accent);
 }

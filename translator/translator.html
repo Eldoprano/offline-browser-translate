@@ -41,14 +41,14 @@
                 <div class="panel source-panel">
                     <div class="panel-header">
                         <div class="lang-selector" id="sourceLangSelector">
-                            <button class="lang-selector-btn" id="sourceLangBtn" type="button">
-                                <span class="lang-name" id="sourceLangName">English</span>
+                            <button class="lang-selector-btn" id="sourceLangBtn" type="button" aria-expanded="false" aria-controls="sourceLangDropdown" aria-label="Source language">
+                                <span class="lang-name" id="sourceLangName">Unspecified</span>
                                 <span class="lang-arrow">▾</span>
                             </button>
                             <div class="lang-dropdown" id="sourceLangDropdown">
                                 <div class="lang-search-wrapper">
                                     <input type="text" class="lang-search" id="sourceLangSearch"
-                                        placeholder="Search languages..." autocomplete="off">
+                                        placeholder="Search languages..." autocomplete="off" aria-label="Search source languages">
                                 </div>
                                 <div class="lang-pinned" id="sourceLangPinned"></div>
                                 <div class="lang-divider"></div>
@@ -57,18 +57,18 @@
                         </div>
                     </div>
                     <div class="panel-body">
-                        <textarea id="sourceText" class="source-textarea" placeholder="Enter text to translate..."
-                            rows="8"></textarea>
+                        <textarea id="sourceText" class="source-textarea" placeholder="Type or paste text to translate…"
+                            rows="8" aria-label="Text to translate" spellcheck="false" autocomplete="off"></textarea>
                         <div class="panel-footer">
                             <span class="char-count" id="charCount">0 characters</span>
-                            <button class="clear-btn" id="clearBtn" title="Clear text" hidden>✕</button>
+                            <button class="clear-btn" id="clearBtn" title="Clear text" aria-label="Clear text" hidden>✕</button>
                         </div>
                     </div>
                 </div>
 
                 <!-- Swap Button -->
                 <div class="swap-container">
-                    <button class="swap-btn" id="swapBtn" title="Swap languages">
+                    <button class="swap-btn" id="swapBtn" title="Swap languages" aria-label="Swap languages">
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M7 16l-4-4 4-4" />
@@ -82,14 +82,14 @@
                 <div class="panel target-panel">
                     <div class="panel-header">
                         <div class="lang-selector" id="targetLangSelector">
-                            <button class="lang-selector-btn" id="targetLangBtn" type="button">
+                            <button class="lang-selector-btn" id="targetLangBtn" type="button" aria-expanded="false" aria-controls="targetLangDropdown" aria-label="Target language">
                                 <span class="lang-name" id="targetLangName">Spanish</span>
                                 <span class="lang-arrow">▾</span>
                             </button>
                             <div class="lang-dropdown" id="targetLangDropdown">
                                 <div class="lang-search-wrapper">
                                     <input type="text" class="lang-search" id="targetLangSearch"
-                                        placeholder="Search languages..." autocomplete="off">
+                                        placeholder="Search languages..." autocomplete="off" aria-label="Search target languages">
                                 </div>
                                 <div class="lang-pinned" id="targetLangPinned"></div>
                                 <div class="lang-divider"></div>
@@ -98,7 +98,7 @@
                         </div>
                     </div>
                     <div class="panel-body">
-                        <div class="target-output" id="targetOutput">
+                        <div class="target-output" id="targetOutput" role="region" aria-label="Translation" aria-live="polite" aria-busy="false">
                             <span class="placeholder-text">Translation will appear here...</span>
                         </div>
                         <div class="panel-footer target-footer">
@@ -113,24 +113,26 @@
 
             <!-- Translate Button -->
             <div class="translate-bar">
-                <button class="translate-btn" id="translateBtn">
+                <button class="translate-btn" id="translateBtn" disabled>
                     <span class="btn-text">Translate</span>
                     <span class="btn-loading" hidden>
                         <span class="spinner"></span> Translating...
                     </span>
                 </button>
                 <span class="keyboard-hint">Ctrl + Enter</span>
+                <p id="sourceHint" class="source-hint" hidden>This model needs a source language. Choose it above before translating.</p>
             </div>
         </main>
 
         <!-- Footer -->
         <footer class="footer">
-            <p class="privacy-note">🔒 All translations stay on your device — powered by your local LLM</p>
+            <p class="privacy-note" id="privacyNote">Text is sent to your configured model server</p>
+            <button class="clear-btn" id="openSettings" type="button">Model &amp; privacy settings</button>
         </footer>
     </div>
 
     <!-- Toast Notification -->
-    <div id="toast" class="toast">
+    <div id="toast" class="toast" role="status" aria-atomic="true">
         <span class="toast-icon">✅</span>
         <span class="toast-message">Copied!</span>
     </div>

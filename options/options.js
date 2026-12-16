@@ -181,7 +181,30 @@ let currentSettings = { ...DEFAULT_SETTINGS };
 // popup's picker (popup.js) so the Model and Target Language controls here
 // look and behave the same as their popup counterparts.
 // ============================================================================
-const PIN_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+// Built node-by-node rather than assigned as markup: AMO's linter flags every
+// innerHTML assignment whose value isn't a string literal, static SVG included.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const PIN_ICON_PATHS = [
+    'M12 17v5',
+    'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+];
+
+function makePinIcon() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of PIN_ICON_PATHS) {
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+    }
+    return svg;
+}
 
 function createPicker(config) {
     const { els, getItems, getId, getName } = config;
@@ -323,7 +346,7 @@ function createPicker(config) {
             const pinBtn = document.createElement('button');
             pinBtn.type = 'button';
             pinBtn.className = 'lang-pin-btn';
-            pinBtn.innerHTML = PIN_ICON_SVG;
+            pinBtn.appendChild(makePinIcon());
             pinBtn.title = pinned ? `Unpin ${name}` : `Pin ${name}`;
             pinBtn.setAttribute('aria-label', pinBtn.title);
             pinBtn.addEventListener('click', (e) => {

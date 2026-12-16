@@ -1,10 +1,33 @@
 /* Local Translator Page — Everforest Theme (Dark & Light) */
 
+[hidden] { display: none !important; }
+
+.lang-list .lang-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+}
+
+:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 3px;
+}
+
+.source-hint { font-size: 13px; color: var(--text-primary); max-width: 36ch; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
 /* ============================================================
    THEME VARIABLES
    ============================================================ */
 
 :root {
+    color-scheme: dark;
     /* Everforest Dark Medium (default) */
     --bg-dim: #1E2326;
     --bg0: #272E33;
@@ -52,6 +75,7 @@
 
 /* Everforest Light */
 [data-theme="light"] {
+    color-scheme: light;
     --bg-dim: #F3EAD3;
     --bg0: #FDF6E3;
     --bg1: #F4F0D9;
@@ -613,6 +637,8 @@ body {
 }
 
 .lang-item {
+    border: 0;
+    background: transparent;
     padding: 0.5rem 1rem;
     cursor: pointer;
     font-size: 0.9rem;
@@ -626,6 +652,9 @@ body {
 .lang-item:hover {
     background: var(--bg-hover);
 }
+
+.lang-list .lang-item:hover { background: var(--bg-hover); }
+.lang-list .lang-item.active { background: var(--accent-glow); color: var(--accent); }
 
 .lang-item.active {
     background: var(--accent-glow);

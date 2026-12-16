@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Local LLM Translator",
   "version": "1.7.0",
-  "description": "Privacy-focused translation using local LLMs (Ollama, LMStudio). Your data never leaves your machine.",
+  "description": "Private translation with your own model server. Local by default, no analytics. Supports Ollama and OpenAI-compatible servers.",
   "permissions": [
     "activeTab",
     "storage",

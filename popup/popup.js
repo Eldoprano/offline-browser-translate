@@ -176,8 +176,7 @@ async function init() {
     refreshCacheBackend();
     initCacheNewBadge();
     updateIgnoredSiteIndicator();
-    await checkProviders();
-    await loadModels();
+    await Promise.all([checkProviders(), loadModels()]);
     await checkTranslationStatus();
     await detectPageLanguage();
 }
@@ -234,7 +233,30 @@ async function refreshCacheBackend() {
 // the model selectors — callers supply the element refs and item accessors via
 // createPicker(config), so list/search/keyboard/pin logic lives here once.
 // ============================================================================
-const PIN_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+// Built node-by-node rather than assigned as markup: AMO's linter flags every
+// innerHTML assignment whose value isn't a string literal, static SVG included.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const PIN_ICON_PATHS = [
+    'M12 17v5',
+    'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+];
+
+function makePinIcon() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of PIN_ICON_PATHS) {
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+    }
+    return svg;
+}
 
 /**
  * Build a searchable, pinnable dropdown picker.
@@ -392,7 +414,7 @@ function createPicker(config) {
             const pinBtn = document.createElement('button');
             pinBtn.type = 'button';
             pinBtn.className = 'lang-pin-btn';
-            pinBtn.innerHTML = PIN_ICON_SVG;
+            pinBtn.appendChild(makePinIcon());
             pinBtn.title = pinned ? `Unpin ${name}` : `Pin ${name}`;
             pinBtn.setAttribute('aria-label', pinBtn.title);
             pinBtn.addEventListener('click', (e) => {
@@ -623,6 +645,7 @@ function applySettingsToUI() {
 let providersAvailable = false;
 let providersBlocked = false;
 let lastProviderDetect = null;
+let modelsLoading = false;
 
 async function checkProviders() {
     const statusWrapper = elements.providerStatus;
@@ -635,6 +658,7 @@ async function checkProviders() {
         lastProviderDetect = null;
         statusDot.className = 'status-dot error';
         statusWrapper.title = 'Error checking providers';
+        document.getElementById('providerStatusText').textContent = 'Connection check failed. Try refreshing.';
         providersAvailable = false;
         providersBlocked = false;
         showSetupBanner();
@@ -690,10 +714,13 @@ function updateProviderStatusUI() {
     if (connected) {
         statusDot.className = 'status-dot connected';
         statusWrapper.title = `Connected: ${connectedProviders.join(', ')}`;
+        document.getElementById('providerStatusText').textContent = `Connected to ${activeProvider === 'auto' ? connectedProviders.join(' / ') : activeProvider === 'ollama' ? 'Ollama' : 'LM Studio / compatible server'}`;
         providersAvailable = true;
-        hideSetupBanner();
+        if (!modelsLoading && modelPicker.allModels.length === 0) showSetupBanner('no-models');
+        else hideSetupBanner();
     } else if (blocked) {
         statusDot.className = 'status-dot error';
+        document.getElementById('providerStatusText').textContent = 'Server found. Connection permission needed.';
         statusWrapper.title = blockedType === 'ollama'
             ? 'Ollama is running but blocking the extension (CORS)'
             : 'LMStudio is running but blocking the extension (CORS)';
@@ -702,63 +729,31 @@ function updateProviderStatusUI() {
     } else {
         statusDot.className = 'status-dot error';
         statusWrapper.title = 'No providers found';
+        document.getElementById('providerStatusText').textContent = 'Start your model server to connect';
         providersAvailable = false;
         showSetupBanner();
     }
 
+    document.getElementById('privacyNote').textContent = translationPrivacyLabel(currentSettings, activeProvider);
+    elements.sourceLangGroup.hidden = !requiresSourceLanguage(currentSettings, modelPicker.getValue());
+
     // Keep the Translate button in sync once models are loaded; until then
     // loadModels controls it. Leave it alone mid-translation.
-    if (!isTranslating && modelPicker.allModels.length > 0) {
-        elements.translateBtn.disabled = !providersAvailable;
+    if (!isTranslating) {
+        elements.translateBtn.disabled = !providersAvailable || modelsLoading || modelPicker.allModels.length === 0;
     }
 }
 
-function bannerHTML(type) {
-    if (type === 'no-models') {
-        return `
-            <div style="font-weight: bold; margin-bottom: 4px; color: var(--yellow, #dbbc7f);">No translation models found</div>
-            <div>Your LLM provider is connected, but you have not downloaded a translation model yet.</div>
-            <div style="margin-top: 6px;">Recommended model:</div>
-            <div style="background: var(--bg1, #2b2b2b); padding: 4px 8px; border-radius: 4px; font-family: monospace; display: flex; align-items: center; justify-content: space-between; margin-top: 4px;">
-                <code>ollama pull translategemma</code>
-            </div>
-            <div style="margin-top: 6px; font-size: 11px; opacity: 0.8;">Or download a model in LMStudio (search for "translate"). Click the refresh button above when done.</div>
-        `;
-    }
-    if (type === 'cors-blocked-ollama') {
-        return `
-            <div style="font-weight: bold; margin-bottom: 4px; color: var(--yellow, #dbbc7f);">Ollama is blocking the extension</div>
-            <div>Ollama is running, but it is not allowing requests from browser extensions (CORS policy).</div>
-            <div style="margin-top: 6px;">Fix: start Ollama with the environment variable <code style="background: var(--bg1, #2b2b2b); padding: 1px 4px; border-radius: 3px;">OLLAMA_ORIGINS=*</code> (e.g. add <code style="background: var(--bg1, #2b2b2b); padding: 1px 4px; border-radius: 3px;">Environment="OLLAMA_ORIGINS=*"</code> to its systemd unit, or set it in the app's environment).</div>
-            <div style="margin-top: 6px; font-size: 11px; opacity: 0.8;"><a href="https://github.com/Eldoprano/offline-browser-translate/blob/main/docs/ollama-cors-setup.md" target="_blank" style="color: var(--accent, #a7c080);">More detailed instructions here</a>. Click the refresh button above when done.</div>
-        `;
-    }
-    if (type === 'cors-blocked-lmstudio') {
-        return `
-            <div style="font-weight: bold; margin-bottom: 4px; color: var(--yellow, #dbbc7f);">LM Studio is blocking the extension</div>
-            <div>LM Studio server is running, but Cross-Origin Resource Sharing (CORS) is disabled.</div>
-            <div style="margin-top: 6px; line-height: 1.4;">
-                To enable CORS:
-                <ol style="margin: 4px 0; padding-left: 18px;">
-                    <li>Open <b>LM Studio</b></li>
-                    <li>Go to the <b>Developer</b> tab (server icon on the left sidebar)</li>
-                    <li>Under <b>Server Settings</b>, activate <b>"Enable CORS"</b></li>
-                    <li>Restart the server</li>
-                </ol>
-            </div>
-            <div style="margin-top: 6px; font-size: 11px; opacity: 0.8;">Click the refresh button above when done.</div>
-        `;
-    }
-    return `
-        <div style="font-weight: bold; margin-bottom: 4px; color: var(--yellow, #dbbc7f);">No LLM provider detected</div>
-        <div>To use this extension, you need a local LLM server running:</div>
-        <ol style="margin: 6px 0 2px 18px; padding: 0;">
-            <li>Install <a href="https://ollama.com" target="_blank" style="color: var(--accent, #a7c080);">Ollama</a> or <a href="https://lmstudio.ai" target="_blank" style="color: var(--accent, #a7c080);">LMStudio</a></li>
-            <li>Load a translation model (e.g. <code style="background: var(--bg1, #2b2b2b); padding: 1px 4px; border-radius: 3px;">ollama pull translategemma</code>)</li>
-            <li>Click the refresh button above</li>
-        </ol>
-        <div style="margin-top: 4px; font-size: 11px; opacity: 0.8;">llama.cpp, vLLM and other OpenAI-compatible servers also work. Put their base URL in the LMStudio URL field.</div>
-    `;
+// Replace the banner's contents with the <template> for `type` (see popup.html).
+// Cloning a template keeps the static markup out of JS and avoids innerHTML,
+// which AMO's linter flags on any non-literal assignment.
+const BANNER_TYPES = new Set(['no-provider', 'no-models', 'cors-blocked-ollama', 'cors-blocked-lmstudio']);
+
+function renderBanner(banner, type) {
+    const kind = BANNER_TYPES.has(type) ? type : 'no-provider';
+    const tpl = document.getElementById(`banner-${kind}`);
+    banner.replaceChildren();
+    if (tpl) banner.appendChild(tpl.content.cloneNode(true));
 }
 
 // Show/hide first-run setup guidance banner
@@ -767,23 +762,13 @@ function showSetupBanner(type = 'no-provider') {
     if (banner) {
         banner.hidden = false;
         // Update content if it already exists
-        banner.innerHTML = bannerHTML(type);
+        renderBanner(banner, type);
         return;
     }
 
     banner = document.createElement('div');
     banner.id = 'setup-banner';
-    banner.style.cssText = `
-        background: var(--bg3, #3a3a3a);
-        border: 1px solid var(--yellow, #dbbc7f);
-        border-radius: 8px;
-        padding: 10px 14px;
-        margin: 8px 0;
-        font-size: 12px;
-        line-height: 1.5;
-        color: var(--fg, #d3c6aa);
-    `;
-    banner.innerHTML = bannerHTML(type);
+    renderBanner(banner, type);
 
     // Insert after the model selector row
     const modelRow = elements.modelPickerEl?.closest('.row') || elements.modelPickerEl?.parentElement;
@@ -801,26 +786,22 @@ function hideSetupBanner() {
 
 // Load available models
 async function loadModels(forceRefresh = false) {
+    modelsLoading = true;
+    elements.refreshModels.disabled = true;
+    elements.translateBtn.disabled = true;
     elements.modelTrigger.disabled = true;
     elements.modelTriggerLabel.textContent = 'Loading models...';
 
     try {
         const response = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS', forceRefresh });
+        if (response.error) throw new Error(response.error);
         const models = response.models || [];
 
         if (models.length === 0) {
             modelPicker.setModels([]);
             elements.modelTriggerLabel.textContent = 'No models found';
             elements.modelTrigger.disabled = false;
-            if (providersAvailable) {
-                // If any provider is blocked by CORS, prioritize showing the CORS banner
-                const detectResponse = await browserAPI.runtime.sendMessage({ type: 'DETECT_PROVIDERS' }).catch(() => ({}));
-                if (detectResponse.ollama_blocked || detectResponse.lmstudio_blocked) {
-                    showSetupBanner(detectResponse.ollama_blocked ? 'cors-blocked-ollama' : 'cors-blocked-lmstudio');
-                } else {
-                    showSetupBanner('no-models');
-                }
-            }
+            elements.translateBtn.disabled = true;
             return;
         }
 
@@ -846,6 +827,13 @@ async function loadModels(forceRefresh = false) {
         console.error('Failed to load models:', e);
         elements.modelTriggerLabel.textContent = 'Error loading models';
         elements.modelTrigger.disabled = false;
+        modelPicker.setModels([]);
+        elements.translateBtn.disabled = true;
+        showToast('Could not load models. Check your server and refresh.', 'error');
+    } finally {
+        modelsLoading = false;
+        elements.refreshModels.disabled = false;
+        updateProviderStatusUI();
     }
 }
 
@@ -1036,15 +1024,15 @@ function setupEventListeners() {
 
     // Refresh models
     elements.refreshModels.addEventListener('click', async () => {
-        await checkProviders();
-        await loadModels(true); // Force refresh, bypass cache
+        await Promise.all([checkProviders(), loadModels(true)]);
     });
 
     // Toggle advanced settings
     elements.toggleAdvanced.addEventListener('click', () => {
         const isHidden = elements.advancedSection.hidden;
         elements.advancedSection.hidden = !isHidden;
-        elements.toggleAdvanced.classList.toggle('active', !isHidden);
+        elements.toggleAdvanced.classList.toggle('active', isHidden);
+        elements.toggleAdvanced.setAttribute('aria-expanded', String(isHidden));
         // Opening Advanced Settings counts as "seeing" the new cache option.
         if (isHidden) markCacheBadgeSeen();
     });
@@ -1136,8 +1124,7 @@ function setupEventListeners() {
         } else {
             showToast('Settings saved!');
         }
-        await checkProviders();
-        await loadModels();
+        await Promise.all([checkProviders(), loadModels()]);
     });
 
     // (Target-language changes are handled by langPicker.onChange.)
@@ -1183,7 +1170,8 @@ function setupEventListeners() {
         elements.clearCache.addEventListener('click', async (e) => {
             e.preventDefault();
             try {
-                await browserAPI.runtime.sendMessage({ type: 'CLEAR_CACHE' });
+                const response = await browserAPI.runtime.sendMessage({ type: 'CLEAR_CACHE' });
+                if (!response?.ok) throw new Error(response?.error || 'Cache clear failed');
                 await refreshCacheCount();
                 showToast('Translation cache cleared');
             } catch (err) {
@@ -1210,10 +1198,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const STORAGE_KEY_H = 'popupHeight';
 
     // Restore previously saved size
-    const savedW = localStorage.getItem(STORAGE_KEY_W);
-    const savedH = localStorage.getItem(STORAGE_KEY_H);
-    if (savedW) document.body.style.width = Math.max(MIN_W, Math.min(MAX_W, +savedW)) + 'px';
-    if (savedH) document.body.style.height = Math.max(MIN_H, +savedH) + 'px';
+    try {
+        const savedW = Number(localStorage.getItem(STORAGE_KEY_W));
+        const savedH = Number(localStorage.getItem(STORAGE_KEY_H));
+        if (Number.isFinite(savedW) && savedW > 0) document.body.style.width = Math.max(MIN_W, Math.min(MAX_W, savedW)) + 'px';
+        if (Number.isFinite(savedH) && savedH > 0) document.body.style.height = Math.max(MIN_H, savedH) + 'px';
+    } catch (_) { /* Resizing still works when a privacy browser blocks storage. */ }
 
     let dragging = false;
     let startX, startY, startW, startH;
@@ -1250,8 +1240,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!dragging) return;
         dragging = false;
         handle.classList.remove('dragging');
-        localStorage.setItem(STORAGE_KEY_W, document.body.offsetWidth);
-        localStorage.setItem(STORAGE_KEY_H, document.body.offsetHeight);
+        try {
+            localStorage.setItem(STORAGE_KEY_W, document.body.offsetWidth);
+            localStorage.setItem(STORAGE_KEY_H, document.body.offsetHeight);
+        } catch (_) { /* Keep the chosen size for this popup only. */ }
     };
 
     handle.addEventListener('pointerup', stopDrag);
