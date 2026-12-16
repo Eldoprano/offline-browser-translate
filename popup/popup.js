@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS = {
     provider: 'auto',
     ollamaUrl: 'http://localhost:11434',
     lmstudioUrl: 'http://localhost:1234',
+    ollamaApiKey: '',
+    lmstudioApiKey: '',
     selectedModel: '',
     targetLanguage: 'en',
     sourceLanguage: 'auto',
@@ -61,6 +63,8 @@ const elements = {
     providerSelect: document.getElementById('providerSelect'),
     ollamaUrl: document.getElementById('ollamaUrl'),
     lmstudioUrl: document.getElementById('lmstudioUrl'),
+    ollamaApiKey: document.getElementById('ollamaApiKey'),
+    lmstudioApiKey: document.getElementById('lmstudioApiKey'),
     cacheMode: document.getElementById('cacheMode'),
     cacheBackendWarning: document.getElementById('cacheBackendWarning'),
     cacheNewBadge: document.getElementById('cacheNewBadge'),
@@ -631,6 +635,8 @@ function applySettingsToUI() {
     elements.providerSelect.value = currentSettings.provider;
     elements.ollamaUrl.value = currentSettings.ollamaUrl;
     elements.lmstudioUrl.value = currentSettings.lmstudioUrl;
+    elements.ollamaApiKey.value = currentSettings.ollamaApiKey || '';
+    elements.lmstudioApiKey.value = currentSettings.lmstudioApiKey || '';
     if (elements.cacheMode) elements.cacheMode.value = currentSettings.cacheMode || 'off';
     if (elements.floatingButton) elements.floatingButton.checked = !!currentSettings.floatingButton;
     if (elements.autoTranslatePages) elements.autoTranslatePages.checked = !!currentSettings.autoTranslatePages;
@@ -646,6 +652,11 @@ let providersAvailable = false;
 let providersBlocked = false;
 let lastProviderDetect = null;
 let modelsLoading = false;
+// Providers proven reachable by a successful (live) model listing. A cold
+// remote endpoint can outlast the probe timeout, so a successful listing is
+// used to override a probe that timed out — otherwise the status dot stays
+// red and the Translate button disabled even though models loaded fine.
+let modelProviderEvidence = null;
 
 async function checkProviders() {
     const statusWrapper = elements.providerStatus;
@@ -687,25 +698,32 @@ function updateProviderStatusUI() {
     let connected = false;
     let blocked = false;
     let blockedType = ''; // 'ollama' or 'lmstudio'
+    let needsAuth = false; // server answered 401: key missing or rejected
     const connectedProviders = [];
 
-    if (response.ollama) connectedProviders.push('Ollama');
-    if (response.lmstudio) connectedProviders.push('LMStudio');
+    // A successful model listing proves reachability even if the probe timed
+    // out while the server was cold-starting.
+    const evidence = modelProviderEvidence || new Set();
+    if (response.ollama || evidence.has('ollama')) connectedProviders.push('Ollama');
+    if (response.lmstudio || evidence.has('lmstudio')) connectedProviders.push('LMStudio');
 
     if (activeProvider === 'ollama') {
-        connected = response.ollama;
+        connected = response.ollama || evidence.has('ollama');
         blocked = response.ollama_blocked;
         blockedType = 'ollama';
+        needsAuth = response.ollama_needs_auth;
     } else if (activeProvider === 'lmstudio') {
-        connected = response.lmstudio;
+        connected = response.lmstudio || evidence.has('lmstudio');
         blocked = response.lmstudio_blocked;
         blockedType = 'lmstudio';
+        needsAuth = response.lmstudio_needs_auth;
     } else {
         // 'auto' mode with no specific model selected yet
         connected = connectedProviders.length > 0;
         if (!connected) {
             blocked = response.ollama_blocked || response.lmstudio_blocked;
             blockedType = response.ollama_blocked ? 'ollama' : 'lmstudio';
+            needsAuth = response.ollama_needs_auth || response.lmstudio_needs_auth;
         }
     }
 
@@ -718,6 +736,12 @@ function updateProviderStatusUI() {
         providersAvailable = true;
         if (!modelsLoading && modelPicker.allModels.length === 0) showSetupBanner('no-models');
         else hideSetupBanner();
+    } else if (needsAuth) {
+        statusDot.className = 'status-dot error';
+        statusWrapper.title = 'The LLM server requires an API key';
+        document.getElementById('providerStatusText').textContent = 'Server found. API key needed.';
+        providersAvailable = false;
+        showSetupBanner('needs-auth');
     } else if (blocked) {
         statusDot.className = 'status-dot error';
         document.getElementById('providerStatusText').textContent = 'Server found. Connection permission needed.';
@@ -747,7 +771,7 @@ function updateProviderStatusUI() {
 // Replace the banner's contents with the <template> for `type` (see popup.html).
 // Cloning a template keeps the static markup out of JS and avoids innerHTML,
 // which AMO's linter flags on any non-literal assignment.
-const BANNER_TYPES = new Set(['no-provider', 'no-models', 'cors-blocked-ollama', 'cors-blocked-lmstudio']);
+const BANNER_TYPES = new Set(['no-provider', 'no-models', 'needs-auth', 'cors-blocked-ollama', 'cors-blocked-lmstudio']);
 
 function renderBanner(banner, type) {
     const kind = BANNER_TYPES.has(type) ? type : 'no-provider';
@@ -784,6 +808,29 @@ function hideSetupBanner() {
     if (banner && providersAvailable) banner.hidden = true;
 }
 
+// Render a non-empty model list: hide the setup banner, fill the picker,
+// select the saved model (or the first one), and sync the status UI.
+function renderModelList(models, { reselect = true } = {}) {
+    hideSetupBanner();
+    modelPicker.setModels(models);
+    // Apply pinned now that we know the real model ids
+    modelPicker.setPinned(currentSettings.pinnedModels || []);
+    if (reselect) {
+        const targetId = currentSettings.selectedModel && models.some(m => m.id === currentSettings.selectedModel)
+            ? currentSettings.selectedModel
+            : models[0].id;
+        modelPicker.setValue(targetId);
+    } else if (!models.some(m => m.id === modelPicker.value)) {
+        // Refresh swapped the list under us; only re-pick if the current
+        // selection disappeared.
+        modelPicker.setValue(models[0] ? models[0].id : '');
+    }
+    elements.modelTrigger.disabled = false;
+    // Sync the Translate button and status dot with the now-selected
+    // model's provider (setValue does not fire onChange).
+    updateProviderStatusUI();
+}
+
 // Load available models
 async function loadModels(forceRefresh = false) {
     modelsLoading = true;
@@ -794,37 +841,60 @@ async function loadModels(forceRefresh = false) {
 
     try {
         const response = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS', forceRefresh });
+        if (!response) throw new Error('The extension did not respond');
         if (response.error) throw new Error(response.error);
         const models = response.models || [];
+        const stale = !!response.stale;
 
         if (models.length === 0) {
             modelPicker.setModels([]);
             elements.modelTriggerLabel.textContent = 'No models found';
             elements.modelTrigger.disabled = false;
             elements.translateBtn.disabled = true;
+            // A live listing that found nothing means the previous reachability
+            // evidence (if any) no longer holds.
+            if (!stale) modelProviderEvidence = null;
             return;
         }
 
-        // We have models — hide any setup banner
-        hideSetupBanner();
-        modelPicker.setModels(models);
+        // Live listing succeeded → the providers that answered are reachable.
+        if (!stale) modelProviderEvidence = new Set(models.map(m => m.provider));
+        renderModelList(models, { reselect: true });
 
-        // Apply pinned now that we know the real model ids
-        modelPicker.setPinned(currentSettings.pinnedModels || []);
+        if (stale) {
+            // The list above is the last-known-good copy, shown instantly so
+            // the popup never sits on "Loading models..." while a cold remote
+            // endpoint (e.g. an Unsloth serverless model) warms up. It is usable
+            // right away; now wait for the fresh fetch the background kicked
+            // off and swap it in.
+            modelsLoading = false;
+            updateProviderStatusUI();
+            let fresh = null;
+            try {
+                const refreshRes = await browserAPI.runtime.sendMessage({ type: 'LIST_MODELS', waitForRefresh: true });
+                if (refreshRes && !refreshRes.error && refreshRes.models && refreshRes.models.length > 0) {
+                    fresh = refreshRes.models;
+                }
+            } catch (_) { /* keep the stale list */ }
 
-        // Select previously saved model if still available, else first model
-        const targetId = currentSettings.selectedModel && models.some(m => m.id === currentSettings.selectedModel)
-            ? currentSettings.selectedModel
-            : models[0].id;
-        modelPicker.setValue(targetId);
-
-        elements.modelTrigger.disabled = false;
-        // Sync the Translate button and status dot with the now-selected
-        // model's provider (setValue does not fire onChange).
-        updateProviderStatusUI();
-
+            if (fresh) {
+                modelProviderEvidence = new Set(fresh.map(m => m.provider));
+                const sameIds = fresh.length === models.length
+                    && fresh.every((m, i) => m.id === models[i].id);
+                if (sameIds) {
+                    modelPicker.setModels(fresh); // keep current selection & label
+                } else {
+                    renderModelList(fresh, { reselect: true });
+                }
+            } else {
+                // Fresh fetch failed or came back empty — the last-known-good
+                // list stays on screen; just tell the user it may be outdated.
+                showToast('Could not refresh the model list. Showing last known models.', 'error', 5000);
+            }
+        }
     } catch (e) {
         console.error('Failed to load models:', e);
+        modelProviderEvidence = null;
         elements.modelTriggerLabel.textContent = 'Error loading models';
         elements.modelTrigger.disabled = false;
         modelPicker.setModels([]);
@@ -844,6 +914,8 @@ async function saveCurrentSettings() {
         provider: elements.providerSelect.value,
         ollamaUrl: elements.ollamaUrl.value,
         lmstudioUrl: elements.lmstudioUrl.value,
+        ollamaApiKey: elements.ollamaApiKey.value.trim(),
+        lmstudioApiKey: elements.lmstudioApiKey.value.trim(),
         selectedModel: modelPicker.getValue(),
         pinnedModels: [...modelPicker.pinned],
         targetLanguage: langPicker.getValue(),

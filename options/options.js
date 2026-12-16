@@ -9,6 +9,8 @@ const DEFAULT_SETTINGS = {
     provider: 'auto',
     ollamaUrl: 'http://localhost:11434',
     lmstudioUrl: 'http://localhost:1234',
+    ollamaApiKey: '',
+    lmstudioApiKey: '',
     selectedModel: '',
     reasoningEffort: 'none',
     targetLanguage: 'en',
@@ -86,6 +88,8 @@ const elements = {
     providerList: document.getElementById('providerList'),
     ollamaUrl: document.getElementById('ollamaUrl'),
     lmstudioUrl: document.getElementById('lmstudioUrl'),
+    ollamaApiKey: document.getElementById('ollamaApiKey'),
+    lmstudioApiKey: document.getElementById('lmstudioApiKey'),
     modelPickerEl: document.getElementById('modelPickerEl'),
     modelTrigger: document.getElementById('modelTrigger'),
     modelTriggerLabel: document.getElementById('modelTriggerLabel'),
@@ -914,6 +918,8 @@ function applySettingsToUI() {
     reasoningEffortPicker.setValue(currentSettings.reasoningEffort || 'none');
     elements.ollamaUrl.value = currentSettings.ollamaUrl;
     elements.lmstudioUrl.value = currentSettings.lmstudioUrl;
+    elements.ollamaApiKey.value = currentSettings.ollamaApiKey || '';
+    elements.lmstudioApiKey.value = currentSettings.lmstudioApiKey || '';
     sourceLanguagePicker.setValue(currentSettings.sourceLanguage || 'auto');
     langPicker.setPinned(currentSettings.pinnedLanguages || []);
     langPicker.setValue(currentSettings.targetLanguage);
@@ -1065,6 +1071,8 @@ async function saveCurrentSettings() {
         reasoningEffort: reasoningEffortPicker.getValue(),
         ollamaUrl: elements.ollamaUrl.value,
         lmstudioUrl: elements.lmstudioUrl.value,
+        ollamaApiKey: elements.ollamaApiKey.value.trim(),
+        lmstudioApiKey: elements.lmstudioApiKey.value.trim(),
         selectedModel: modelPicker.getValue() || currentSettings.selectedModel,
         pinnedModels: [...modelPicker.pinned],
         sourceLanguage: sourceLanguagePicker.getValue(),

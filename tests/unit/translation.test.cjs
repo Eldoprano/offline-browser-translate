@@ -10,7 +10,7 @@ test('late first-install discovery cannot overwrite a user-selected model', asyn
   const detection = env.ctx.autoDetectAndSelectModel();
   await new Promise(resolve => setImmediate(resolve));
   await env.ctx.saveSettings({ selectedModel: 'my-choice', provider: 'ollama' });
-  finish([{ id: 'auto-choice', provider: 'lmstudio' }]);
+  finish({ models: [{ id: 'auto-choice', provider: 'lmstudio' }] });
   await detection;
   assert.equal((await env.ctx.getSettings()).selectedModel, 'my-choice');
 });
@@ -24,12 +24,43 @@ test('model discovery coalesces concurrent requests and scopes cached lists to s
   const settings = { provider: 'lmstudio', lmstudioUrl: 'http://localhost:1234' };
   const [first, second] = await Promise.all([ctx.listModels(settings), ctx.listModels(settings)]);
   assert.equal(calls.length, 1);
-  assert.equal(first[0].id, second[0].id);
+  assert.equal(first.models[0].id, second.models[0].id);
   await ctx.listModels(settings);
   assert.equal(calls.length, 1);
   const changed = await ctx.listModels({ ...settings, lmstudioUrl: 'http://localhost:5678' });
   assert.equal(calls.length, 2);
-  assert.match(changed[0].id, /5678/);
+  assert.match(changed.models[0].id, /5678/);
+});
+
+test('API keys go only to their own server and never follow redirects', async () => {
+  const sent = [];
+  const { ctx } = environment({ fetch: async (url, options = {}) => {
+    sent.push({ url, options });
+    return { ok: true, json: async () => ({ data: [], choices: [{ message: { content: 'Hallo' } }], response: 'Hallo' }) };
+  } });
+  const settings = { provider: 'auto', ollamaUrl: 'http://localhost:11434', lmstudioUrl: 'http://localhost:1234',
+    ollamaApiKey: 'ollama-key', lmstudioApiKey: 'lm-key' };
+  await ctx.listModels(settings, false);
+  await ctx.callLMStudio(settings, 'test', '', 'Hello', false);
+  await ctx.callOllama(settings, 'test', '', 'Hello', false);
+  for (const { url, options } of sent) {
+    const auth = options.headers && options.headers.Authorization;
+    if (url.includes(':1234')) assert.equal(auth, 'Bearer lm-key');
+    if (url.includes(':11434')) assert.equal(auth, 'Bearer ollama-key');
+  }
+  const chat = sent.filter(r => r.options.method === 'POST');
+  assert.equal(chat.length, 2);
+  for (const r of chat) assert.equal(r.options.redirect, 'error');
+});
+
+test('an empty API key sends no Authorization header', async () => {
+  let sent;
+  const { ctx } = environment({ fetch: async (_url, options) => {
+    sent = options;
+    return { ok: true, json: async () => ({ choices: [{ message: { content: 'Hallo' } }] }) };
+  } });
+  await ctx.callLMStudio({ lmstudioUrl: 'http://localhost:1234', lmstudioApiKey: '' }, 'test', '', 'Hello', false);
+  assert.equal(sent.headers.Authorization, undefined);
 });
 
 test('temperature zero and empty system prompt reach the OpenAI-compatible server unchanged (#26)', async () => {

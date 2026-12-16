@@ -87,7 +87,19 @@
                         <div class="form-group">
                             <label for="lmstudioUrl">LM Studio / OpenAI-compatible URL</label>
                             <input type="text" id="lmstudioUrl" placeholder="http://localhost:1234">
-                            <p class="hint">Also works with llama.cpp, vLLM, and other OpenAI-compatible servers.</p>
+                            <p class="hint">Also works with llama.cpp, vLLM, Unsloth, and other OpenAI-compatible servers.</p>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="ollamaApiKey">Ollama API key (optional)</label>
+                            <input type="password" id="ollamaApiKey" placeholder="Bearer token, if your server requires one" autocomplete="off">
+                            <p class="hint">Sent as an Authorization: Bearer header on every Ollama request. Most local Ollama setups don't need one.</p>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="lmstudioApiKey">LM Studio / OpenAI-compatible API key (optional)</label>
+                            <input type="password" id="lmstudioApiKey" placeholder="e.g. sk-unsloth-…" autocomplete="off">
+                            <p class="hint">Sent as an Authorization: Bearer header. Required by authenticated servers like Unsloth.</p>
                         </div>
 
                         <div class="form-group span-full">

@@ -19,6 +19,13 @@ const DEFAULT_SETTINGS = {
     provider: 'auto', // 'auto', 'ollama', 'lmstudio'
     ollamaUrl: 'http://localhost:11434',
     lmstudioUrl: 'http://localhost:1234',
+    // Optional bearer tokens, sent as "Authorization: Bearer <key>" on every
+    // request to the respective server. One key per provider, so a token for
+    // one server is never sent to another. Leave blank for servers that need
+    // no auth (most Ollama / LM Studio setups); required by authenticated
+    // servers like Unsloth's OpenAI-compatible endpoint.
+    ollamaApiKey: '',
+    lmstudioApiKey: '',
     selectedModel: '',
     targetLanguage: 'en',
     sourceLanguage: 'auto', // 'auto' = detect from page, or specific code
@@ -93,6 +100,21 @@ let modelsCacheTime = 0;
 let modelsCacheKey = null;
 const modelRequests = new Map();
 const MODEL_CACHE_TTL = 60000; // 60 seconds
+
+// Timeouts for server reachability probes and model listing. Local servers
+// either answer in milliseconds or refuse the connection instantly, so a short
+// timeout fails fast. Remote servers (e.g. Unsloth's OpenAI-compatible
+// endpoint) can cold-start in well over the old 2s/5s limits, which made the
+// popup time out and warn on first open — those get a generous budget instead.
+const PROBE_TIMEOUT_LOCAL = 2000;
+const PROBE_TIMEOUT_REMOTE = 8000;
+const MODEL_LIST_TIMEOUT_LOCAL = 5000;
+const MODEL_LIST_TIMEOUT_REMOTE = 30000;
+
+// Last-known-good model list, persisted across worker restarts and browser
+// sessions. On first open the popup can render this immediately instead of
+// staring at "Loading models..." while a cold remote endpoint warms up.
+const LAST_KNOWN_MODELS_KEY = 'lastKnownModels';
 
 let cachedSettings = null;
 let settingsLoadPromise = null;
@@ -387,15 +409,48 @@ function normalizeServerUrl(rawUrl) {
     return url;
 }
 
-async function probeProvider(url, originProbeUrl) {
+// True for loopback URLs (local Ollama / LM Studio). Everything else is
+// treated as remote and gets longer network timeouts — see the PROBE_/
+// MODEL_LIST_TIMEOUT_ constants above.
+function isLocalServerUrl(rawUrl) {
+    try {
+        const hostname = new URL(normalizeServerUrl(rawUrl)).hostname;
+        return hostname === 'localhost' || hostname === '127.0.0.1'
+            || hostname === '::1' || hostname === '[::1]';
+    } catch (_) {
+        return false;
+    }
+}
+
+// Bearer auth for servers that require an API key (e.g. Unsloth's
+// OpenAI-compatible endpoint, which 401s every request without one). Each
+// provider keeps its own key so a token for one server is never sent to
+// another. Returns {} when no key is configured, leaving requests unchanged.
+function authHeaders(settings, provider) {
+    const key = provider === 'ollama' ? (settings.ollamaApiKey || '') : (settings.lmstudioApiKey || '');
+    return key ? { 'Authorization': `Bearer ${key}` } : {};
+}
+
+async function probeProvider(url, originProbeUrl, headers = {}) {
+    // Remote endpoints (Unsloth & friends) may take seconds to cold-start;
+    // probing them with the 2s local budget reported "No providers found"
+    // while the server was merely slow.
+    const probeTimeout = isLocalServerUrl(url) ? PROBE_TIMEOUT_LOCAL : PROBE_TIMEOUT_REMOTE;
     try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
+        const timeout = setTimeout(() => controller.abort(), probeTimeout);
         const response = await fetch(url, {
             method: 'GET',
-            signal: controller.signal
+            signal: controller.signal,
+            headers
         });
         clearTimeout(timeout);
+        // A 401 means the server is running but wants a (different) API key —
+        // not "unreachable" and not CORS-blocked. Surface it as needsAuth so
+        // the UI can point at the API key setting instead of the CORS banner.
+        if (response.status === 401) {
+            return { ok: false, blocked: false, needsAuth: true };
+        }
         if (response.ok && originProbeUrl) {
             // A GET sent by an extension carries no Origin header, so a server-side
             // origin check (e.g. Ollama without OLLAMA_ORIGINS) lets the probe
@@ -404,11 +459,12 @@ async function probeProvider(url, originProbeUrl) {
             // a 403 as "running but blocking the extension".
             try {
                 const controller3 = new AbortController();
-                const timeout3 = setTimeout(() => controller3.abort(), 2000);
+                const timeout3 = setTimeout(() => controller3.abort(), probeTimeout);
                 const originResponse = await fetch(originProbeUrl, {
                     method: 'POST',
                     body: '{}',
-                    signal: controller3.signal
+                    signal: controller3.signal,
+                    headers
                 });
                 clearTimeout(timeout3);
                 if (originResponse.status === 403) {
@@ -425,7 +481,7 @@ async function probeProvider(url, originProbeUrl) {
         // will not throw if the server is reachable, only if it is truly unreachable.
         try {
             const controller2 = new AbortController();
-            const timeout2 = setTimeout(() => controller2.abort(), 2000);
+            const timeout2 = setTimeout(() => controller2.abort(), probeTimeout);
             await fetch(url, {
                 method: 'GET',
                 mode: 'no-cors',
@@ -439,31 +495,35 @@ async function probeProvider(url, originProbeUrl) {
     }
 }
 
-async function detectProviders(ollamaUrl, lmstudioUrl, provider = 'auto') {
-    ollamaUrl = normalizeServerUrl(ollamaUrl);
-    lmstudioUrl = normalizeServerUrl(lmstudioUrl);
+async function detectProviders(settings) {
+    const ollamaUrl = normalizeServerUrl(settings.ollamaUrl);
+    const lmstudioUrl = normalizeServerUrl(settings.lmstudioUrl);
+    const provider = settings.provider || 'auto';
     // Probe both providers in parallel, skipping any provider the user has
     // explicitly not selected, so one slow/absent server doesn't delay the other.
     const skipped = { ok: false, blocked: false };
     const [ollama, lmstudio] = await Promise.all([
-        (provider === 'ollama' || provider === 'auto') ? probeProvider(`${ollamaUrl}/api/tags`, `${ollamaUrl}/api/show`) : skipped,
-        (provider === 'lmstudio' || provider === 'auto') ? probeProvider(`${lmstudioUrl}/v1/models`) : skipped
+        (provider === 'ollama' || provider === 'auto') ? probeProvider(`${ollamaUrl}/api/tags`, `${ollamaUrl}/api/show`, authHeaders(settings, 'ollama')) : skipped,
+        (provider === 'lmstudio' || provider === 'auto') ? probeProvider(`${lmstudioUrl}/v1/models`, null, authHeaders(settings, 'lmstudio')) : skipped
     ]);
 
     return {
         ollama: ollama.ok,
         ollama_blocked: ollama.blocked,
+        ollama_needs_auth: !!ollama.needsAuth,
         lmstudio: lmstudio.ok,
-        lmstudio_blocked: lmstudio.blocked
+        lmstudio_blocked: lmstudio.blocked,
+        lmstudio_needs_auth: !!lmstudio.needsAuth
     };
 }
 
-async function listOllamaModels(url) {
+async function listOllamaModels(url, headers = {}) {
     url = normalizeServerUrl(url);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const timeoutId = setTimeout(() => controller.abort(),
+        isLocalServerUrl(url) ? MODEL_LIST_TIMEOUT_LOCAL : MODEL_LIST_TIMEOUT_REMOTE);
     try {
-        const response = await fetch(`${url}/api/tags`, { signal: controller.signal });
+        const response = await fetch(`${url}/api/tags`, { signal: controller.signal, headers });
         if (!response.ok) throw new Error('Failed to fetch Ollama models');
         const data = await response.json();
         return (data.models || []).map(m => ({ id: m.name, name: m.name, provider: 'ollama' }));
@@ -475,12 +535,16 @@ async function listOllamaModels(url) {
     }
 }
 
-async function listLMStudioModels(url) {
+async function listLMStudioModels(url, headers = {}) {
     url = normalizeServerUrl(url);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const timeoutId = setTimeout(() => controller.abort(),
+        isLocalServerUrl(url) ? MODEL_LIST_TIMEOUT_LOCAL : MODEL_LIST_TIMEOUT_REMOTE);
     try {
-        const response = await fetch(`${url}/v1/models`, { signal: controller.signal });
+        const response = await fetch(`${url}/v1/models`, { signal: controller.signal, headers });
+        if (response.status === 401) {
+            throw new Error('Server returned 401 Unauthorized. Set this server\'s API key under its URL in the extension settings.');
+        }
         if (!response.ok) throw new Error('Failed to fetch LMStudio models');
         const data = await response.json();
         return (data.data || []).map(m => ({ id: m.id, name: m.id, provider: 'lmstudio' }));
@@ -492,42 +556,95 @@ async function listLMStudioModels(url) {
     }
 }
 
-async function listModels(settings, useCache = true) {
+// Last-known-good model list, remembered per provider + server so a list from
+// one server is never shown for another.
+async function persistModels(key, models) {
+    try {
+        await browserAPI.storage.local.set({
+            [LAST_KNOWN_MODELS_KEY]: { key, models, time: Date.now() }
+        });
+    } catch (e) {
+        // Persistence is a nice-to-have; never fail the listing over it.
+    }
+}
+
+async function getPersistedModels(key) {
+    try {
+        const result = await browserAPI.storage.local.get(LAST_KNOWN_MODELS_KEY);
+        const entry = result[LAST_KNOWN_MODELS_KEY];
+        if (entry && entry.key === key && Array.isArray(entry.models) && entry.models.length > 0) return entry.models;
+    } catch (e) { /* no persisted list available */ }
+    return null;
+}
+
+// Returns { models, stale?, degraded? }:
+//  - stale: the models came from the persisted last-known-good list; a fresh
+//    fetch is already in flight and a follow-up LIST_MODELS (useCache=true,
+//    no staleOk) will join it and return the up-to-date list.
+//  - degraded: the fetch completed but every provider errored (auto mode), so
+//    an empty model list here means "unreachable", not "no models".
+// Lists are cached and coalesced per provider + server URLs.
+async function listModels(settings, useCache = true, opts = {}) {
     const key = JSON.stringify([settings.provider, normalizeServerUrl(settings.ollamaUrl), normalizeServerUrl(settings.lmstudioUrl)]);
     // Return cached models if available and not expired
     if (useCache && key === modelsCacheKey && cachedModels && (Date.now() - modelsCacheTime < MODEL_CACHE_TTL)) {
-        return cachedModels;
+        return { models: cachedModels, degraded: false };
     }
-    if (modelRequests.has(key)) return modelRequests.get(key);
-    const request = fetchModels(settings).then(models => {
-        cachedModels = models;
-        modelsCacheKey = key;
-        modelsCacheTime = Date.now();
-        return models;
-    }).finally(() => modelRequests.delete(key));
-    modelRequests.set(key, request);
-    return request;
+
+    // Kick off (or join) a single in-flight refresh for this server so
+    // concurrent callers don't stack network round trips.
+    let request = modelRequests.get(key);
+    if (!request) {
+        request = fetchModels(settings).then(async result => {
+            // Don't cache "nothing answered", so fixing the server or its API
+            // key takes effect on the next open instead of after the TTL.
+            if (!result.allFailed) {
+                cachedModels = result.models;
+                modelsCacheKey = key;
+                modelsCacheTime = Date.now();
+            }
+            // Only persist non-empty results: an all-providers-down failure
+            // must not wipe the last-known-good fallback.
+            if (result.models.length > 0) await persistModels(key, result.models);
+            return result;
+        }).finally(() => modelRequests.delete(key));
+        request.catch(() => { /* surfaced to whoever awaits it */ });
+        modelRequests.set(key, request);
+    }
+
+    // Instant first paint: hand back the last-known-good list while the fresh
+    // fetch is still warming up.
+    if (opts.staleOk) {
+        const persisted = await getPersistedModels(key);
+        if (persisted) return { models: persisted, stale: true, degraded: false };
+    }
+
+    const result = await request;
+    return { models: result.models, degraded: result.allFailed };
 }
 
+// Query both providers in parallel. Returns { models, allFailed }: allFailed
+// is true only in 'auto' mode when every queried provider errored, which lets
+// callers tell "server answered: zero models" apart from "nothing answered".
 async function fetchModels(settings) {
     const models = [];
     const provider = settings.provider;
 
-    // Query both providers in parallel; allSettled keeps results positional so
-    // LMStudio models still come first, and a failure only propagates when that
-    // provider was explicitly selected.
     const [lmstudioResult, ollamaResult] = await Promise.allSettled([
         (provider === 'lmstudio' || provider === 'auto')
-            ? listLMStudioModels(settings.lmstudioUrl) : Promise.resolve([]),
+            ? listLMStudioModels(settings.lmstudioUrl, authHeaders(settings, 'lmstudio')) : Promise.resolve([]),
         (provider === 'ollama' || provider === 'auto')
-            ? listOllamaModels(settings.ollamaUrl) : Promise.resolve([])
+            ? listOllamaModels(settings.ollamaUrl, authHeaders(settings, 'ollama')) : Promise.resolve([])
     ]);
     if (lmstudioResult.status === 'fulfilled') models.push(...lmstudioResult.value);
     else if (provider === 'lmstudio') throw lmstudioResult.reason;
     if (ollamaResult.status === 'fulfilled') models.push(...ollamaResult.value);
     else if (provider === 'ollama') throw ollamaResult.reason;
 
-    return models;
+    const allFailed = provider === 'auto'
+        && lmstudioResult.status === 'rejected'
+        && ollamaResult.status === 'rejected';
+    return { models, allFailed };
 }
 
 // ============================================================================
@@ -764,7 +881,7 @@ async function autoDetectAndSelectModel() {
         const settings = await getSettings();
         if (settings.selectedModel) return null; // already configured
 
-        const models = await listModels(settings, false); // force fresh fetch
+        const { models } = await listModels(settings, false); // force fresh fetch
         // Discovery can take seconds. Do not overwrite a choice saved while it
         // was running (including a provider/server change during first setup).
         const current = await getSettings();
@@ -791,7 +908,7 @@ async function autoDetectAndSelectModel() {
 
 async function detectModelProvider(modelId, settings) {
     // Use cached models to avoid extra API calls
-    const models = await listModels(settings, true);
+    const { models } = await listModels(settings, true);
     const model = models.find(m => m.id === modelId);
     return model ? model.provider : null;
 }
@@ -802,12 +919,12 @@ async function detectModelProvider(modelId, settings) {
 // progress bar that looks frozen while LM Studio JIT-loads the model on the
 // first request. Returns null if unavailable (older LM Studio, or not LM
 // Studio at all) so callers can just skip the check.
-async function getLMStudioModelState(url, modelId) {
+async function getLMStudioModelState(url, modelId, headers = {}) {
     const path = modelId.split('/').map(encodeURIComponent).join('/');
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
     try {
-        const response = await fetch(`${normalizeServerUrl(url)}/api/v0/models/${path}`, { signal: controller.signal });
+        const response = await fetch(`${normalizeServerUrl(url)}/api/v0/models/${path}`, { signal: controller.signal, headers });
         if (!response.ok) return null;
         const data = await response.json();
         return data.state || null;
@@ -821,13 +938,14 @@ async function getLMStudioModelState(url, modelId) {
 // PLAIN_TEXT_FORMATS comes from languages.js (shared with the UIs).
 
 // Keep the deadline active through body consumption, not just response headers.
-// Never follow a redirect carrying translation text to a different destination.
-async function fetchTranslation(url, body, providerName) {
+// Never follow a redirect carrying translation text (or an API key) to a
+// different destination.
+async function fetchTranslation(url, body, providerName, headers = {}) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 300000);
     try {
         const response = await fetch(url, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
             body: JSON.stringify(body), signal: controller.signal,
             credentials: 'omit', redirect: 'error', cache: 'no-store'
         });
@@ -914,7 +1032,7 @@ async function callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutpu
     body.options.num_predict = maxTokensHint || defaultMaxOutputTokens(userPrompt);
 
     const { response, data, error } = await fetchTranslation(
-        `${normalizeServerUrl(settings.ollamaUrl)}/api/generate`, body, 'Ollama');
+        `${normalizeServerUrl(settings.ollamaUrl)}/api/generate`, body, 'Ollama', authHeaders(settings, 'ollama'));
 
     if (!response.ok) {
         if (response.status === 403) {
@@ -993,7 +1111,7 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
     let result;
     try {
         result = await fetchTranslation(
-            `${normalizeServerUrl(settings.lmstudioUrl)}/v1/chat/completions`, body, 'LMStudio');
+            `${normalizeServerUrl(settings.lmstudioUrl)}/v1/chat/completions`, body, 'LMStudio', authHeaders(settings, 'lmstudio'));
     } catch (e) {
         if (e instanceof TypeError) {
             throw new Error('Failed to connect to LMStudio. The extension is being blocked by LMStudio\'s CORS policy or the server is offline. You need to enable CORS in LMStudio.');
@@ -1003,6 +1121,9 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
     const { response, data, error } = result;
 
     if (!response.ok) {
+        if (response.status === 401) {
+            throw new Error('LMStudio error: 401 Unauthorized. The server rejected the API key — check it under the server URL in the extension settings.');
+        }
         // Older OpenAI-compatible servers (llama.cpp before mid-2024, older vLLM)
         // reject response_format json_schema with a 400. Retry once without it —
         // the prompt already asks for JSON and the parser tolerates loose output.
@@ -1405,18 +1526,22 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     break;
 
                 case 'DETECT_PROVIDERS':
-                    const providers = await detectProviders(
-                        settings.ollamaUrl,
-                        settings.lmstudioUrl,
-                        settings.provider
-                    );
+                    const providers = await detectProviders(settings);
                     sendResponse(providers);
                     break;
 
                 case 'LIST_MODELS':
-                    // Pass forceRefresh to bypass cache when user clicks refresh
-                    const models = await listModels(settings, !message.forceRefresh);
-                    sendResponse({ models });
+                    // forceRefresh: user clicked the refresh button — bypass the
+                    // cache and wait for the network (no stale shortcut).
+                    // waitForRefresh: the popup already rendered the persisted
+                    // list; join the in-flight refresh and return the fresh one.
+                    if (message.forceRefresh || message.waitForRefresh) {
+                        const res = await listModels(settings, !message.forceRefresh);
+                        sendResponse(res);
+                    } else {
+                        const res = await listModels(settings, true, { staleOk: true });
+                        sendResponse(res);
+                    }
                     break;
 
                 case 'SYNC_CONTENT_SCRIPT': {
@@ -1463,7 +1588,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     if (!settings.selectedModel) { sendResponse({ state: null }); break; }
                     const provider = await detectModelProvider(settings.selectedModel, settings);
                     if (provider !== 'lmstudio') { sendResponse({ state: null }); break; }
-                    const state = await getLMStudioModelState(settings.lmstudioUrl, settings.selectedModel);
+                    const state = await getLMStudioModelState(settings.lmstudioUrl, settings.selectedModel, authHeaders(settings, 'lmstudio'));
                     sendResponse({ state });
                     break;
                 }
