@@ -259,7 +259,7 @@ function requiresSourceLanguage(settings, modelId) {
 // explicit, opt-in host permission for that origin — otherwise the background
 // fetch is blocked by the browser and "no models found" with no visible error.
 
-// Hostnames already covered by the static `http://localhost/*` permission.
+// Loopback addresses used only to describe whether a server is local.
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 /**
@@ -273,7 +273,8 @@ function hostPermissionPattern(rawUrl) {
     if (!rawUrl) return null;
     let u;
     try { u = new URL(rawUrl); } catch { return null; }
-    if (LOCAL_HOSTNAMES.has(u.hostname)) return null; // covered by static permission
+    if (!['http:', 'https:'].includes(u.protocol)) return null;
+    if (u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname)) return null;
     return `${u.protocol}//${u.hostname}/*`;
 }
 
