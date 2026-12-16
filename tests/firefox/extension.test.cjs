@@ -55,6 +55,11 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
     options.setPreference('dom.storage.enabled', false);
     options.setPreference('dom.indexedDB.enabled', false);
   }
+  // Firefox 153+ refuses WebDriver navigation to moz-extension:// pages unless
+  // the remote agent is started with system access. geckodriver passes this
+  // environment variable on to Firefox; older releases ignore it. It only
+  // affects this throwaway test profile.
+  process.env.MOZ_REMOTE_ALLOW_SYSTEM_ACCESS = '1';
   let builder = new Builder().forBrowser('firefox').setFirefoxOptions(options);
   if (process.env.GECKODRIVER) {
     builder = builder.setFirefoxService(new firefox.ServiceBuilder(process.env.GECKODRIVER));
