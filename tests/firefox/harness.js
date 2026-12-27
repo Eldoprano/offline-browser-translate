@@ -19,6 +19,14 @@ document.getElementById('run').addEventListener('click', async () => {
                 type: 'START_TRANSLATION', targetLanguage: 'de', sourceLanguage: 'en'
             });
             result.textContent = JSON.stringify({ ...response, id: tab.id });
+        } else if (request.action === 'cancel') {
+            result.textContent = JSON.stringify(await browser.tabs.sendMessage(request.id, { type: 'CANCEL_TRANSLATION' }));
+        } else if (request.action === 'close') {
+            await browser.tabs.remove(request.id);
+            result.textContent = '{}';
+        } else if (request.action === 'navigate') {
+            await browser.tabs.update(request.id, { url: request.url });
+            result.textContent = '{}';
         } else if (request.action === 'restore') {
             result.textContent = JSON.stringify(await browser.tabs.sendMessage(request.id, { type: 'RESTORE_ORIGINAL' }));
         }

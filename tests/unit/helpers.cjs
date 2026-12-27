@@ -23,12 +23,12 @@ function environment({ settings = {}, sessionStorage = memoryStorage(), indexedD
   const browser = {
     storage: { local: memoryStorage({ settings }), session: sessionStorage },
     runtime: {
-      onMessage: event('message'), onStartup: event('startup'), onInstalled: event('installed')
+      onMessage: event('message'), onConnect: event('connect'), onStartup: event('startup'), onInstalled: event('installed')
     },
     contextMenus: { onClicked: event('context'), create() {} },
     scripting: { async registerContentScripts() {}, async unregisterContentScripts() {} }
   };
-  const ctx = vm.createContext({ browser, indexedDB, URL, AbortController, setTimeout, clearTimeout,
+  const ctx = vm.createContext({ browser, indexedDB, URL, AbortController, AbortSignal, setTimeout, clearTimeout,
     console: { log() {}, warn() {}, error() {} },
     fetch: fetch || (async () => { throw new Error('Unexpected network request in test'); }), ...timers });
   ctx.self = ctx;

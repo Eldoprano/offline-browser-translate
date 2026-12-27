@@ -14,6 +14,7 @@ async function shippedFiles(root) {
 const test = base.extend({
   extension: async ({}, use, testInfo) => {
     const requests = [];
+    const slow = { started: 0, closed: 0 };
     let models = [{ name: 'local-test' }];
     const server = http.createServer(async (req, res) => {
       let body = '';
@@ -22,6 +23,17 @@ const test = base.extend({
       if (req.url === '/article') {
         res.setHeader('Content-Type', 'text/html');
         res.end('<!doctype html><html lang="en"><body><p id="article">Hello world</p><p id="repeat">Hello world</p><p translate="no" id="keep">Keep this wording</p><textarea aria-label="Private draft">Private draft</textarea><div contenteditable="true">Unsent message</div></body></html>');
+        return;
+      }
+      if (req.url === '/slow') {
+        res.setHeader('Content-Type', 'text/html');
+        res.end(`<!doctype html><html lang="en"><body>${Array.from({ length: 60 }, (_, i) => `<p>Slow paragraph number ${i}</p>`).join('')}</body></html>`);
+        return;
+      }
+      // Never answered: only a dropped connection ends these requests.
+      if (req.url === '/api/generate' && body.includes('Slow paragraph')) {
+        slow.started++;
+        res.on('close', () => { slow.closed++; });
         return;
       }
       res.setHeader('Content-Type', 'application/json');
@@ -60,8 +72,8 @@ const test = base.extend({
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
-      await use({ context, page, worker, requests, errors, url: file => `chrome-extension://${id}/${file}`,
-        articleUrl: `${origin}/article`,
+      await use({ context, page, worker, requests, slow, errors, url: file => `chrome-extension://${id}/${file}`,
+        articleUrl: `${origin}/article`, slowUrl: `${origin}/slow`,
         setModels: value => { models = value; } });
       expect(errors).toEqual([]);
     } finally {
@@ -166,6 +178,45 @@ test('page translation preserves private inputs and restores original text witho
   await e.worker.evaluate(id => chrome.tabs.sendMessage(id, { type: 'TOGGLE_TRANSLATION' }), tabId);
   await expect(e.page.locator('#article')).toHaveText('Hallo Welt');
   expect(e.requests.filter(r => r.url === '/api/generate')).toHaveLength(1);
+});
+
+test('stop button, tab close and closing the translator all drop the running requests (#34)', async ({ extension: e }) => {
+  const expectDropped = async (count, action) => {
+    await expect.poll(() => e.slow.started).toBe(count);
+    expect(e.slow.closed).toBe(0);
+    await action();
+    await expect.poll(() => e.slow.closed, { timeout: 3000 }).toBe(count);
+    await new Promise(resolve => setTimeout(resolve, 1200)); // longer than the page's first retry delay
+    expect(e.slow.started).toBe(count);
+    Object.assign(e.slow, { started: 0, closed: 0 });
+  };
+  const startSlowPage = async () => {
+    const page = await e.context.newPage();
+    await page.goto(e.slowUrl);
+    await e.worker.evaluate(async slowUrl => {
+      const [tab] = await chrome.tabs.query({ url: slowUrl });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+      await chrome.tabs.sendMessage(tab.id, { type: 'START_TRANSLATION', targetLanguage: 'de', sourceLanguage: 'en' });
+    }, e.slowUrl);
+    return page;
+  };
+
+  const page = await startSlowPage();
+  await expectDropped(4, async () => {
+    await page.locator('#llm-translator-status').hover();
+    await page.locator('.ltw-stop').click();
+    await expect(page.locator('#llm-translator-status .ltw-message')).toHaveText('Translation cancelled');
+  });
+  await page.close();
+
+  const closing = await startSlowPage();
+  await expectDropped(4, () => closing.close());
+
+  await e.page.goto(e.url('translator/translator.html'));
+  await expect(e.page.locator('#modelTriggerLabel')).toHaveText('local-test');
+  await e.page.locator('#sourceText').fill('Slow paragraph');
+  await e.page.locator('#translateBtn').click();
+  await expectDropped(1, () => e.page.close());
 });
 
 test('an empty custom system prompt survives saving and reloading settings (#26)', async ({ extension: e }) => {

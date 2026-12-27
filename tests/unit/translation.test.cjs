@@ -163,3 +163,30 @@ test('changing reasoning effort invalidates a translation cache hit', async () =
   await ctx.translate(items, 'de', { ...settings, reasoningEffort: 'high' });
   assert.equal(calls, 2);
 });
+
+test('closing the page port aborts the request, with no retry, fallback or further batches (#34)', async () => {
+  let calls = 0;
+  let secondStarted;
+  const started = new Promise(resolve => { secondStarted = resolve; });
+  const env = environment({
+    settings: { provider: 'ollama', ollamaUrl: 'http://localhost:11434', selectedModel: 'test',
+      requestFormat: 'default', cacheMode: 'session', maxTokensPerBatch: 256, maxConcurrentRequests: 1 },
+    fetch: async (_url, { signal }) => {
+      if (++calls === 1) return { ok: true, json: async () => ({ response: '{"translations":[{"id":0,"text":"Hallo"}]}' }) };
+      secondStarted();
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    }
+  });
+  let disconnect;
+  env.listeners.connect({ name: 'translation:run-1', onDisconnect: { addListener: fn => { disconnect = fn; } } });
+  // Each text fills one request on its own, so four requests run one by one.
+  const texts = [0, 1, 2, 3].map(id => ({ id, text: `${id} `.repeat(300) }));
+  const pending = env.message({ type: 'TRANSLATE', runId: 'run-1', texts, targetLanguage: 'de' });
+  await started;
+  disconnect();
+  const response = await pending;
+  assert.equal(calls, 2);
+  assert.equal(response.translations[0].text, 'Hallo');
+  assert.deepEqual(Array.from(response.translations.slice(1), t => t.error), Array(3).fill('translation cancelled'));
+  assert.equal((await env.message({ type: 'CACHE_COUNT' })).count, 1);
+});

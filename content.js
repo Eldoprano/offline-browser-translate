@@ -51,6 +51,8 @@ const segmentToNodeIdMap = new Map(); // Maps segmentId -> nodeId
 const translatedNodeSet = new Set(); // Track which nodes have been translated
 let translationInProgress = false;
 let translationCancelled = false;  // Flag to cancel ongoing translation
+let translationRunId = null;       // Identifies the current run to the background
+let closeTranslationPort = () => {}; // Aborts the current run's requests
 let nextNodeId = 0;
 let nextSegmentId = 0;
 let currentTargetLanguage = 'en';
@@ -377,13 +379,17 @@ function extractSelectionTextNodes(selection) {
     return textItems;
 }
 
-// Opens a runtime.connect port that keeps the background service worker alive
-// during long translation requests (Firefox MV3 terminates idle service workers).
-function startKeepAlive() {
+// Opens the port that ties this run's requests to the page: the background
+// aborts them when it closes, whether through Stop or because the tab is gone.
+// The pings also keep the background worker alive during long requests.
+// Returns a function that closes the port.
+function openTranslationPort() {
     let port = null;
     let interval = null;
+    // Not crypto.randomUUID(): it is missing on plain-http pages.
+    translationRunId = `${Date.now()}-${Math.random()}`;
     try {
-        port = browserAPI.runtime.connect({ name: 'keepalive' });
+        port = browserAPI.runtime.connect({ name: `translation:${translationRunId}` });
         port.onDisconnect.addListener(() => {
             port = null;
             if (interval) { clearInterval(interval); interval = null; }
@@ -395,12 +401,14 @@ function startKeepAlive() {
             }
         }, 20000);
     } catch (e) {
-        console.warn('[Translator] Could not open keep-alive port:', e.message);
+        console.warn('[Translator] Could not open translation port:', e.message);
     }
-    return function stopKeepAlive() {
+    closeTranslationPort = () => {
         if (interval) clearInterval(interval);
         if (port) { try { port.disconnect(); } catch (e) {} }
+        port = null;
     };
+    return closeTranslationPort;
 }
 
 /**
@@ -857,15 +865,22 @@ function showToast(message, isError = false) {
     scheduleHide(isError ? 4000 : 2500);
 }
 
-/** Stop button handler: just cancel remaining work. Already-translated text
+/** Stop button handler: cancel queued and in-flight work. Already-translated text
  * (even from an auto-triggered run) is left as-is. Pass silent:true when the
  * caller is about to show its own, more specific completion message. */
 function stopCurrentTranslation({ silent = false } = {}) {
     translationCancelled = true;
     suppressCancelMessage = silent;
     pendingTranslationQueue = [];
+    closeTranslationPort();
     stopAutoTranslate();
 }
+
+// Firefox can keep a page you navigate away from in its back/forward cache,
+// with the port still open, so leaving has to stop the run explicitly.
+window.addEventListener('pagehide', () => {
+    if (translationInProgress) stopCurrentTranslation();
+});
 
 // LM Studio JIT-loads models on the first request, which can take a while
 // and would otherwise leave the widget looking frozen at "0%" with no
@@ -997,13 +1012,14 @@ async function translateBatch(textItems, targetLanguage, sourceLanguage = 'auto'
         : getPageLanguage();
 
     let lastError = null;
-    for (let attempt = 0; attempt < retries; attempt++) {
+    for (let attempt = 0; attempt < retries && !translationCancelled; attempt++) {
         try {
             if (attempt > 0) {
                 debugLog(`[Translator] Retrying batch, attempt ${attempt + 1}/${retries}`);
             }
             const response = await browserAPI.runtime.sendMessage({
                 type: 'TRANSLATE',
+                runId: translationRunId,
                 texts: textItems,
                 targetLanguage,
                 sourceLanguage: pageLanguage, // Pass detected page language for TranslateGemma
@@ -1066,6 +1082,7 @@ async function translateBatch(textItems, targetLanguage, sourceLanguage = 'auto'
             };
 
         } catch (e) {
+            if (translationCancelled) break;
             lastError = e;
             console.warn(`[Translator] Attempt ${attempt + 1}/${retries} failed:`, e.message);
             debugWarn(`[Translator] Batch translation failed with exception:`, e, 'on items:', textItems);
@@ -1078,7 +1095,7 @@ async function translateBatch(textItems, targetLanguage, sourceLanguage = 'auto'
     }
 
     // All retries failed - return all items as failed
-    console.error(`[Translator] All retries failed for batch of ${textItems.length} items. Last error: ${lastError?.message}`);
+    if (!translationCancelled) console.error(`[Translator] All retries failed for batch of ${textItems.length} items. Last error: ${lastError?.message}`);
     return { applied: 0, failed: textItems, fromCache: 0, total: textItems.length, cacheActive: false };
 }
 
@@ -1115,7 +1132,7 @@ async function translatePage(targetLanguage, sourceLanguage = 'auto', enableAuto
 
     // Add scroll listener for dynamic priority
     window.addEventListener('scroll', onScroll, { passive: true });
-    const stopKeepAlive = startKeepAlive();
+    const closePort = openTranslationPort();
     let stopModelWatch = null;
 
     try {
@@ -1196,6 +1213,13 @@ async function translatePage(targetLanguage, sourceLanguage = 'auto', enableAuto
             }
         }
 
+        // The aborted batches settle right away. Wait for them, so they see the
+        // cancelled flag and whatever they had already translated is counted.
+        for (const { promise } of inFlightBatches) {
+            const { result } = await promise;
+            if (result) totalApplied += result.applied;
+        }
+
         // Whatever got applied before a cancel is real, translated text sitting
         // in the page - the popup's "Original" toggle needs to know about it
         // regardless of whether the run finished or was cut short.
@@ -1230,7 +1254,7 @@ async function translatePage(targetLanguage, sourceLanguage = 'auto', enableAuto
         console.error('Translation error:', e);
         completeWidget(`Error: ${e.message}`, true);
     } finally {
-        stopKeepAlive();
+        closePort();
         if (stopModelWatch) stopModelWatch();
         translationInProgress = false;
         translationCancelled = false;
@@ -1332,15 +1356,18 @@ async function translatePendingNodes() {
     if (textItems.length === 0) return;
 
     translationInProgress = true;
+    translationCancelled = false;
+    const closePort = openTranslationPort();
     showToast(`Translating ${textItems.length} new elements...`);
 
     try {
         const result = await translateBatch(textItems, currentTargetLanguage);
-        showToast(`Translated ${result.applied} new elements`);
+        showToast(translationCancelled ? 'Translation cancelled' : `Translated ${result.applied} new elements`);
     } catch (e) {
         console.error('Auto-translate error:', e);
         showToast(`Auto-translate error: ${e.message}`, true);
     } finally {
+        closePort();
         translationInProgress = false;
     }
 }
@@ -1360,7 +1387,7 @@ async function translateSelection(targetLanguage, sourceLanguage = 'auto') {
     currentTargetLanguage = targetLanguage;
     translationInProgress = true;
     translationCancelled = false;
-    const stopKeepAlive = startKeepAlive();
+    const closePort = openTranslationPort();
     let stopModelWatch = null;
     startProgressWidget({ message: 'Extracting selected text...' });
 
@@ -1402,14 +1429,14 @@ async function translateSelection(targetLanguage, sourceLanguage = 'auto') {
         let statusMsg = translationCancelled
             ? `Translation cancelled - ${totalApplied}/${textItems.length} selected elements translated`
             : `Translated ${totalApplied}/${textItems.length} selected elements`;
-        if (failedItems.length > 0) statusMsg += ` - ${failedItems.length} failed`;
+        if (failedItems.length > 0 && !translationCancelled) statusMsg += ` - ${failedItems.length} failed`;
         completeWidget(statusMsg);
 
     } catch (e) {
         console.error('[Translator] Selection translation error:', e);
         completeWidget(`Error: ${e.message}`, true);
     } finally {
-        stopKeepAlive();
+        closePort();
         if (stopModelWatch) stopModelWatch();
         translationInProgress = false;
         translationCancelled = false;

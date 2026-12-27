@@ -940,19 +940,23 @@ async function getLMStudioModelState(url, modelId, headers = {}) {
 // Keep the deadline active through body consumption, not just response headers.
 // Never follow a redirect carrying translation text (or an API key) to a
 // different destination.
-async function fetchTranslation(url, body, providerName, headers = {}) {
+// Aborting `signal` drops the connection, which is what makes the server stop
+// generating.
+async function fetchTranslation(url, body, providerName, headers = {}, signal = null) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 300000);
     try {
         const response = await fetch(url, {
             method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify(body), signal: controller.signal,
+            body: JSON.stringify(body),
+            signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
             credentials: 'omit', redirect: 'error', cache: 'no-store'
         });
         const data = response.ok ? await response.json() : null;
         const error = response.ok ? '' : await response.text();
         return { response, data, error };
     } catch (e) {
+        if (signal?.aborted) throw new Error('Translation cancelled');
         if (e.name === 'AbortError') throw new Error(`${providerName} request timed out after 5 minutes`);
         throw e;
     } finally {
@@ -1003,7 +1007,7 @@ function defaultMaxOutputTokens(userPrompt) {
     return Math.max(256, Math.ceil(estimateTokens(userPrompt) * 1.75));
 }
 
-async function callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint) {
+async function callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint, signal) {
     const body = {
         model: modelId,
         stream: false
@@ -1032,7 +1036,7 @@ async function callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutpu
     body.options.num_predict = maxTokensHint || defaultMaxOutputTokens(userPrompt);
 
     const { response, data, error } = await fetchTranslation(
-        `${normalizeServerUrl(settings.ollamaUrl)}/api/generate`, body, 'Ollama', authHeaders(settings, 'ollama'));
+        `${normalizeServerUrl(settings.ollamaUrl)}/api/generate`, body, 'Ollama', authHeaders(settings, 'ollama'), signal);
 
     if (!response.ok) {
         if (response.status === 403) {
@@ -1071,7 +1075,7 @@ const TRANSLATION_JSON_SCHEMA = {
     "required": ["translations"],
     "additionalProperties": false
 };
-async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint) {
+async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint, signal) {
     const messages = [];
 
     if (systemPrompt) {
@@ -1111,7 +1115,7 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
     let result;
     try {
         result = await fetchTranslation(
-            `${normalizeServerUrl(settings.lmstudioUrl)}/v1/chat/completions`, body, 'LMStudio', authHeaders(settings, 'lmstudio'));
+            `${normalizeServerUrl(settings.lmstudioUrl)}/v1/chat/completions`, body, 'LMStudio', authHeaders(settings, 'lmstudio'), signal);
     } catch (e) {
         if (e instanceof TypeError) {
             throw new Error('Failed to connect to LMStudio. The extension is being blocked by LMStudio\'s CORS policy or the server is offline. You need to enable CORS in LMStudio.');
@@ -1129,7 +1133,7 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
         // the prompt already asks for JSON and the parser tolerates loose output.
         if (jsonOutput && response.status === 400 && /response_format|json_schema|guided/i.test(error)) {
             debugWarn('[Background] Server rejected structured output; retrying without response_format');
-            return callLMStudio(settings, modelId, systemPrompt, userPrompt, false, maxTokensHint);
+            return callLMStudio(settings, modelId, systemPrompt, userPrompt, false, maxTokensHint, signal);
         }
         throw new Error(`LMStudio error: ${error}`);
     }
@@ -1149,20 +1153,20 @@ async function callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOut
 }
 
 // Low-level call to whichever provider, returning { content, finishReason }.
-async function callProvider(provider, settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint) {
+async function callProvider(provider, settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint, signal) {
     if (provider === 'ollama') {
-        return callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint);
+        return callOllama(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint, signal);
     }
-    return callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint);
+    return callLMStudio(settings, modelId, systemPrompt, userPrompt, jsonOutput, maxTokensHint, signal);
 }
 
 // Translate a single text as plain text (no JSON), used as the last-resort
 // fallback when structured output keeps failing. The whole response IS the
 // translation — nothing to parse, nothing to break the page.
-async function translatePlainItem(provider, settings, modelId, text, vars) {
+async function translatePlainItem(provider, settings, modelId, text, vars, signal) {
     const systemPrompt = `You are a professional translator. Translate the user's text into ${vars.targetLang}. Output ONLY the translation, with no quotes, labels, JSON, or commentary.`;
     const userPrompt = text;
-    const { content } = await callProvider(provider, settings, modelId, systemPrompt, userPrompt, false);
+    const { content } = await callProvider(provider, settings, modelId, systemPrompt, userPrompt, false, undefined, signal);
     return cleanTranslationText((content || '').trim());
 }
 
@@ -1183,6 +1187,7 @@ function hashString(str) {
 
 async function translate(textItems, targetLanguage, settings, options = {}) {
     const cacheEpoch = typeof cacheGeneration === 'function' ? cacheGeneration() : undefined;
+    const { signal } = options; // aborted when the user stops this run or closes the tab
     const modelId = settings.selectedModel;
     if (!modelId) throw new Error('No model selected');
 
@@ -1260,7 +1265,7 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
             (sum, item) => sum + estimateOutputTokens(item.text), 0);
         const maxTokensHint = Math.max(512, Math.ceil(estimatedOutputTokens * 1.25));
 
-        const { content: raw, finishReason } = await callProvider(provider, settings, modelId, systemPrompt, userPrompt, wantJson, maxTokensHint);
+        const { content: raw, finishReason } = await callProvider(provider, settings, modelId, systemPrompt, userPrompt, wantJson, maxTokensHint, signal);
         debugLog(`[Background] Raw LLM response (first 300 chars):`, (raw || '').substring(0, 300));
 
         // Parse using the mapped items so it expects 0, 1, 2...
@@ -1284,7 +1289,7 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
     const requestOne = async (text) => {
         const vars = { ...baseVars, texts: text };
         const { content } = await callProvider(provider, settings, modelId,
-            buildPrompt(systemTemplate, vars), buildPrompt(userTemplate, vars), false);
+            buildPrompt(systemTemplate, vars), buildPrompt(userTemplate, vars), false, undefined, signal);
         return cleanTranslationText((content || '').trim());
     };
 
@@ -1409,6 +1414,7 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
             try {
                 good = await requestBatch(subBatch);
             } catch (e) {
+                if (signal?.aborted) return;
                 if (attempt === maxRetries) throw e; // transport errors bubble to the worker
                 debugWarn(`[Background] batch attempt ${attempt + 1} threw:`, e.message);
                 continue;
@@ -1445,7 +1451,7 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
 
     const queue = [...subBatches];
     const runWorker = async () => {
-        while (queue.length > 0 && !fatalError) {
+        while (queue.length > 0 && !fatalError && !signal?.aborted) {
             const subBatch = queue.shift();
             try {
                 await runSubBatch(subBatch);
@@ -1465,10 +1471,11 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
     if (unresolvedItems.length > 0 && settings.plainTextFallback !== false) {
         debugWarn(`[Background] Falling back to per-item translation for ${unresolvedItems.length} item(s)`);
         for (const item of unresolvedItems) {
+            if (signal?.aborted) break;
             try {
                 const text = isPlainText
                     ? await requestOne(item.text)
-                    : await translatePlainItem(provider, settings, modelId, item.text, baseVars);
+                    : await translatePlainItem(provider, settings, modelId, item.text, baseVars, signal);
                 if (text && !isSuspiciousTranslation(text)) results.set(item.id, text);
             } catch (e) {
                 debugWarn(`[Background] per-item fallback failed for id ${item.id}:`, e.message);
@@ -1500,9 +1507,31 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
     // returned with an error so the content script keeps their original text.
     const translations = textItems.map(item => results.has(item.id)
         ? { id: item.id, text: results.get(item.id) }
-        : { id: item.id, error: 'translation failed' });
+        : { id: item.id, error: signal?.aborted ? 'translation cancelled' : 'translation failed' });
     return { translations, fromCache: fromCacheItems, total: textItems.length, cacheActive: cacheEnabled };
 }
+
+// ============================================================================
+// Cancellation
+//
+// A page holds a port named "translation:<runId>" open while it translates.
+// The port closes when the user presses Stop, and the browser closes it when
+// the tab goes away, so a disconnect always means the results are unwanted.
+// ============================================================================
+
+const TRANSLATION_PORT_PREFIX = 'translation:';
+const translationRuns = new Map(); // runId -> AbortController
+
+browserAPI.runtime.onConnect.addListener((port) => {
+    if (!port.name.startsWith(TRANSLATION_PORT_PREFIX)) return;
+    const runId = port.name.slice(TRANSLATION_PORT_PREFIX.length);
+    const controller = new AbortController();
+    translationRuns.set(runId, controller);
+    port.onDisconnect.addListener(() => {
+        translationRuns.delete(runId);
+        controller.abort();
+    });
+});
 
 // ============================================================================
 // Message Handler
@@ -1510,6 +1539,9 @@ async function translate(textItems, targetLanguage, settings, options = {}) {
 
 browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // console.log('[Background] Received message:', message.type);
+
+    // Looked up before any await: a Stop that lands during one removes the run.
+    const signal = translationRuns.get(message.runId)?.signal;
 
     (async () => {
         try {
@@ -1628,6 +1660,7 @@ browserAPI.runtime.onMessage.addListener((message, sender, sendResponse) => {
                         settingsWithSource,
                         {
                             onPartial,
+                            signal,
                             siblingRequests: Math.max(1, message.siblingRequests || 1)
                         }
                     );

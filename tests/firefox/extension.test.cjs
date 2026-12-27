@@ -24,6 +24,7 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
   await fs.mkdir(artifacts, { recursive: true });
   const extensionPath = await fs.mkdtemp(path.join(artifacts, 'extension-'));
   const requests = [];
+  const slow = { started: 0, closed: 0 };
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -31,6 +32,17 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
     if (req.url === '/article') {
       res.setHeader('Content-Type', 'text/html');
       res.end('<!doctype html><html lang="en"><body><p id="article">Hello world</p><p id="repeat">Hello world</p><p translate="no" id="keep">Keep this wording</p><textarea>Private draft</textarea><div contenteditable="true">Unsent message</div></body></html>');
+      return;
+    }
+    if (req.url === '/slow') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<!doctype html><html lang="en"><body>${Array.from({ length: 60 }, (_, i) => `<p>Slow paragraph number ${i}</p>`).join('')}</body></html>`);
+      return;
+    }
+    // Never answered: only a dropped connection ends these requests.
+    if (req.url === '/api/generate' && body.includes('Slow paragraph')) {
+      slow.started++;
+      res.on('close', () => { slow.closed++; });
       return;
     }
     res.setHeader('Content-Type', 'application/json');
@@ -74,7 +86,7 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
   let completed = 0;
   const checkpoint = path.join(artifacts, `results-${Date.now()}.jsonl`);
   const check = async (name, fn) => t.test(name, { timeout: 20000 }, async () => {
-    console.log(`[Firefox ${++completed}/6] ${name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+    console.log(`[Firefox ${++completed}/8] ${name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
     try {
       await fn();
       await fs.appendFile(checkpoint, JSON.stringify({ name, passed: true }) + '\n');
@@ -204,6 +216,33 @@ test('Firefox-family extension', { timeout: 150000 }, async t => {
       await driver.switchTo().window(articleHandle);
       await textIs('article', 'Hello world');
       await driver.close();
+      await driver.switchTo().window(extensionHandle);
+    });
+
+    await check('stop, tab close, navigation and closing the translator all drop the running requests (#34)', async () => {
+      await driver.get(url('test-harness.html'));
+      const extensionHandle = await driver.getWindowHandle();
+      for (const action of ['cancel', 'close', 'navigate']) {
+        Object.assign(slow, { started: 0, closed: 0 });
+        const { id } = await harness({ action: 'translatePage', url: `${origin}/slow` });
+        await driver.wait(() => slow.started === 4, 5000, `${action}: requests did not start`);
+        assert.equal(slow.closed, 0);
+        await harness({ action, id, url: `${origin}/article` });
+        await driver.wait(() => slow.closed === 4, 3000, `${action}: requests kept running`);
+        await driver.sleep(1200); // longer than the page's first retry delay
+        assert.equal(slow.started, 4, `${action}: new requests were sent`);
+        if (action !== 'close') await harness({ action: 'close', id });
+        await driver.switchTo().window(extensionHandle);
+      }
+      Object.assign(slow, { started: 0, closed: 0 });
+      await driver.switchTo().newWindow('tab');
+      await driver.get(url('translator/translator.html'));
+      await textIs('modelTriggerLabel', 'firefox-test');
+      await (await element('sourceText')).sendKeys('Slow paragraph');
+      await (await element('translateBtn')).click();
+      await driver.wait(() => slow.started === 1, 5000, 'translator: request did not start');
+      await driver.close();
+      await driver.wait(() => slow.closed === 1, 3000, 'translator: request kept running');
       await driver.switchTo().window(extensionHandle);
     });
 

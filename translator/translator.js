@@ -382,6 +382,10 @@ async function translateText() {
         els.sourceLangName.textContent = `${LANGUAGES[requestSource]} (detected)`;
     }
 
+    // Closing this page closes the port, which makes the background abort the request.
+    const runId = crypto.randomUUID();
+    const port = browserAPI.runtime.connect({ name: `translation:${runId}` });
+
     try {
         const leadingSpace = rawText.match(/^\s*/)[0];
         const trailingSpace = rawText.match(/\s*$/)[0];
@@ -391,6 +395,7 @@ async function translateText() {
 
         const response = await browserAPI.runtime.sendMessage({
             type: 'TRANSLATE',
+            runId,
             texts: textItems,
             targetLanguage: targetLanguage,
             sourceLanguage: requestSource
@@ -425,6 +430,7 @@ async function translateText() {
         console.error('Translation error:', e);
         showTranslationError(e.message);
     } finally {
+        port.disconnect();
         isTranslating = false;
         setTranslatingUI(false);
         // Live mode: if the text changed while this ran and no timer is waiting, send it now.
